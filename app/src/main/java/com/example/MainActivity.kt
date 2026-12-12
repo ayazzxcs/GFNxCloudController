@@ -23,6 +23,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -63,6 +65,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.controller.AndroidControllerBridge
+import com.example.controller.CloudService
 import com.example.controller.ControllerStateManager
 import com.example.controller.ui.GFNControllerOverlay
 import com.example.controller.ui.SettingsDialog
@@ -83,23 +86,33 @@ class MainActivity : ComponentActivity() {
     private var injectorScript: String = ""
     private val _loadingProgress = mutableIntStateOf(0)
     private val _currentFps = mutableIntStateOf(60)
+    private val _canGoBack = mutableStateOf(false)
+    @Volatile
+    private var activeService: CloudService = CloudService.XBOX_CLOUD
 
     companion object {
         const val PREFS_NAME = "gfn_settings"
+        const val PREF_ACTIVE_SERVICE = "active_service"
         const val XBOX_CLOUD_URL = "https://www.xbox.com/play"
+        const val WARPLAY_CLOUD_URL = "https://warplay.cloud"
 
-        // Landscape/Tablet Android Chrome & Edge User Agent.
+        // Landscape/Tablet Android Chrome & Edge User Agent for Xbox Cloud Gaming.
         // 1. Matches native Android Linux runtime (no Arkose Labs anti-bot flag or platform mismatch).
         // 2. Stable across all OAuth and Xbox Live endpoints (login.live.com, sisu.xboxlive.com, xbox.com/auth/msa),
         //    preventing Microsoft Identity token-binding mismatch and password verification loops.
         // 3. Includes EdgA to identify as Microsoft Edge for Android and unlocks full 1080p 60 FPS stream pipeline.
         const val CHROME_TABLET_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Safari/537.36 EdgA/131.0.2903.99"
+
+        // Pure Windows Desktop Chrome User Agent for Desktop-only cloud gaming sites (e.g. warplay.cloud).
+        const val DESKTOP_CHROME_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
-    private fun isAuthUrl(url: String?): Boolean {
+    private fun isThirdPartyAuthUrl(url: String?): Boolean {
         if (url == null) return false
         val lower = url.lowercase()
+        val isWarplayHost = lower.contains("warplay.cloud") || lower.contains("warplay.")
         return lower.contains("login.live.com") ||
                 lower.contains("login.microsoftonline.com") ||
                 lower.contains("account.live.com") ||
@@ -107,12 +120,44 @@ class MainActivity : ComponentActivity() {
                 lower.contains("xboxlive.com") ||
                 lower.contains("msauth") ||
                 lower.contains("msft") ||
+                lower.contains("accounts.google.com") ||
+                lower.contains("steamcommunity.com") ||
+                lower.contains("discord.com/oauth2") ||
+                lower.contains("appleid.apple.com") ||
                 lower.contains("oauth") ||
-                lower.contains("/auth") ||
-                lower.contains("auth.") ||
-                lower.contains("signin") ||
-                lower.contains("signup") ||
-                lower.contains("live.com")
+                lower.contains("live.com") ||
+                (!isWarplayHost && (
+                    lower.contains("/auth") ||
+                    lower.contains("auth.") ||
+                    lower.contains("signin") ||
+                    lower.contains("signup")
+                ))
+    }
+
+    fun applyServiceWebViewSettings(webView: WebView, service: CloudService) {
+        val desktop = service.requiresDesktopMode
+        webView.settings.apply {
+            userAgentString = if (desktop) DESKTOP_CHROME_USER_AGENT else CHROME_TABLET_USER_AGENT
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportZoom(desktop)
+            builtInZoomControls = desktop
+            displayZoomControls = false
+        }
+    }
+
+    fun switchCloudService(service: CloudService) {
+        activeService = service
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_ACTIVE_SERVICE, service.id)
+            .apply()
+        stateManager.resetAll()
+        webViewInstance?.let { wv ->
+            wv.stopLoading()
+            applyServiceWebViewSettings(wv, service)
+            wv.loadUrl(service.homeUrl)
+        }
     }
 
     fun setDisplayRefreshRate(highRefresh: Boolean) {
@@ -156,7 +201,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val initialHighRefresh = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("force_60fps", true)
+        val settingsPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        activeService = CloudService.fromId(settingsPrefs.getString(PREF_ACTIVE_SERVICE, CloudService.XBOX_CLOUD.id))
+        val initialHighRefresh = settingsPrefs.getBoolean("force_60fps", true)
         setDisplayRefreshRate(initialHighRefresh)
         enableEdgeToEdge()
 
@@ -202,6 +249,7 @@ class MainActivity : ComponentActivity() {
                     stateManager = stateManager,
                     loadingProgress = _loadingProgress.intValue,
                     fps = _currentFps.intValue,
+                    canGoBack = _canGoBack.value,
                     onVibrate = { duration, strong, weak -> performVibration(duration, strong, weak) },
                     onHapticClick = { performHapticClick() },
                     getWebView = { getOrCreateWebView(this) }
@@ -259,7 +307,6 @@ class MainActivity : ComponentActivity() {
                 allowFileAccess = true
                 allowContentAccess = true
                 cacheMode = WebSettings.LOAD_DEFAULT
-                userAgentString = CHROME_TABLET_USER_AGENT
                 setSupportMultipleWindows(false)
                 javaScriptCanOpenWindowsAutomatically = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -267,6 +314,7 @@ class MainActivity : ComponentActivity() {
                     safeBrowsingEnabled = false
                 }
             }
+            applyServiceWebViewSettings(this, activeService)
 
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
@@ -321,6 +369,9 @@ class MainActivity : ComponentActivity() {
                 },
                 isMotionSmoothingEnabledProvider = {
                     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("motion_smoothing", true)
+                },
+                isDesktopModeRequiredProvider = {
+                    activeService.requiresDesktopMode
                 }
             )
             addJavascriptInterface(bridge, "AndroidBridge")
@@ -333,7 +384,7 @@ class MainActivity : ComponentActivity() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     super.onProgressChanged(view, newProgress)
                     _loadingProgress.value = newProgress
-                    if (newProgress >= 15 && !isAuthUrl(view?.url)) {
+                    if (newProgress >= 15 && !isThirdPartyAuthUrl(view?.url)) {
                         injectController(view, view?.url)
                     }
                 }
@@ -366,22 +417,25 @@ class MainActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
                     _loadingProgress.value = 10
+                    _canGoBack.value = view?.canGoBack() == true
                     CookieManager.getInstance().flush()
-                    if (!isAuthUrl(url)) {
+                    if (!isThirdPartyAuthUrl(url)) {
                         injectController(view, url)
                     }
                 }
 
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
-                    if (!isAuthUrl(url)) {
+                    _canGoBack.value = view?.canGoBack() == true
+                    if (!isThirdPartyAuthUrl(url)) {
                         injectController(view, url)
                     }
                 }
 
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
-                    if (!isAuthUrl(url)) {
+                    _canGoBack.value = view?.canGoBack() == true
+                    if (!isThirdPartyAuthUrl(url)) {
                         injectController(view, url)
                     }
                 }
@@ -389,8 +443,9 @@ class MainActivity : ComponentActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     _loadingProgress.value = 100
+                    _canGoBack.value = view?.canGoBack() == true
                     CookieManager.getInstance().flush()
-                    if (!isAuthUrl(url)) {
+                    if (!isThirdPartyAuthUrl(url)) {
                         injectController(view, url)
                     }
                 }
@@ -407,7 +462,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            loadUrl(XBOX_CLOUD_URL)
+            loadUrl(activeService.homeUrl)
         }
 
         webViewInstance = webView
@@ -416,11 +471,15 @@ class MainActivity : ComponentActivity() {
 
     private fun injectController(view: WebView?, targetUrl: String? = view?.url) {
         val currentUrl = (targetUrl ?: view?.url ?: "").lowercase()
-        // NEVER inject controller scripts into Microsoft login/authentication pages to prevent anti-bot DOM flags
-        if (isAuthUrl(currentUrl) || currentUrl.contains("/auth")) {
+        // NEVER inject controller scripts into third-party login/OAuth pages to prevent anti-bot DOM flags
+        if (isThirdPartyAuthUrl(currentUrl)) {
             return
         }
-        if (injectorScript.isNotEmpty() && currentUrl.contains("xbox.com")) {
+        val shouldInject = when (activeService) {
+            CloudService.XBOX_CLOUD -> currentUrl.contains("xbox.com")
+            CloudService.WARPLAY_CLOUD -> currentUrl.startsWith("http://") || currentUrl.startsWith("https://")
+        }
+        if (injectorScript.isNotEmpty() && shouldInject) {
             view?.evaluateJavascript(injectorScript) {
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val isClarity = prefs.getBoolean("clarity_boost", false)
@@ -451,7 +510,8 @@ class MainActivity : ComponentActivity() {
             WebStorage.getInstance().deleteAllData()
             webView.clearCache(true)
             webView.clearHistory()
-            webView.loadUrl(XBOX_CLOUD_URL)
+            applyServiceWebViewSettings(webView, activeService)
+            webView.loadUrl(activeService.homeUrl)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -518,6 +578,7 @@ fun MainScreen(
     stateManager: ControllerStateManager,
     loadingProgress: Int = 0,
     fps: Int = 60,
+    canGoBack: Boolean = false,
     onVibrate: (Long, Double, Double) -> Unit,
     onHapticClick: () -> Unit,
     getWebView: () -> WebView
@@ -525,6 +586,13 @@ fun MainScreen(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE) }
 
+    var activeService by remember {
+        mutableStateOf(
+            CloudService.fromId(
+                prefs.getString(MainActivity.PREF_ACTIVE_SERVICE, CloudService.XBOX_CLOUD.id)
+            )
+        )
+    }
     var overlayOpacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.9f)) }
     var hapticsEnabled by remember { mutableStateOf(prefs.getBoolean("haptics_enabled", true)) }
     var isOverlayVisible by remember { mutableStateOf(true) }
@@ -539,6 +607,14 @@ fun MainScreen(
     var currentPingMs by remember { mutableIntStateOf(32) }
 
     val webView = remember { getWebView() }
+
+    BackHandler(enabled = showSettingsDialog || canGoBack) {
+        if (showSettingsDialog) {
+            showSettingsDialog = false
+        } else if (webView.canGoBack()) {
+            webView.goBack()
+        }
+    }
 
     // Sync Clarity Boost toggle to WebView
     LaunchedEffect(clarityBoostEnabled) {
@@ -578,14 +654,15 @@ fun MainScreen(
         }
     }
 
-    // Measure live latency to xbox.com only when FPS/Ping badge is visible
-    LaunchedEffect(showFpsCounter) {
+    // Measure live latency to active cloud service only when FPS/Ping badge is visible
+    LaunchedEffect(showFpsCounter, activeService) {
         if (!showFpsCounter) return@LaunchedEffect
+        val targetPingUrl = activeService.pingUrl
         withContext(Dispatchers.IO) {
             while (isActive) {
                 try {
                     val start = System.currentTimeMillis()
-                    val connection = URL("https://www.xbox.com").openConnection() as HttpURLConnection
+                    val connection = URL(targetPingUrl).openConnection() as HttpURLConnection
                     connection.connectTimeout = 3000
                     connection.readTimeout = 3000
                     connection.requestMethod = "HEAD"
@@ -603,7 +680,7 @@ fun MainScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // Layer 1: xCloud Webview (Underneath)
+        // Layer 1: Cloud Gaming WebView (Underneath)
         AndroidView(
             factory = {
                 webView.apply {
@@ -617,6 +694,8 @@ fun MainScreen(
 
         // Loading overlay while web content initializes
         if (loadingProgress in 1..95) {
+            val isWarplay = activeService == CloudService.WARPLAY_CLOUD
+            val accentColor = if (isWarplay) Color(0xFF0EA5E9) else Color(0xFF107C10)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -624,10 +703,23 @@ fun MainScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    XboxLogoIcon(size = 48.dp)
+                    if (isWarplay) {
+                        Icon(
+                            imageVector = Icons.Default.DesktopWindows,
+                            contentDescription = "Warplay Cloud",
+                            tint = accentColor,
+                            modifier = Modifier.size(48.dp)
+                        )
+                    } else {
+                        XboxLogoIcon(size = 48.dp)
+                    }
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "Connecting to Xbox Cloud Gaming... $loadingProgress%",
+                        text = if (isWarplay) {
+                            "Connecting to Warplay Cloud (Desktop Mode)... $loadingProgress%"
+                        } else {
+                            "Connecting to Xbox Cloud Gaming... $loadingProgress%"
+                        },
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
@@ -635,7 +727,7 @@ fun MainScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     LinearProgressIndicator(
                         progress = { loadingProgress / 100f },
-                        color = Color(0xFF107C10),
+                        color = accentColor,
                         trackColor = Color(0xFF27272A),
                         modifier = Modifier
                             .width(220.dp)
@@ -667,7 +759,11 @@ fun MainScreen(
             // Floating Restore Button when overlay is hidden (for logging in / browsing games)
             FloatingActionButton(
                 onClick = { isOverlayVisible = true },
-                containerColor = Color(0x99107C10),
+                containerColor = if (activeService == CloudService.WARPLAY_CLOUD) {
+                    Color(0x990284C7)
+                } else {
+                    Color(0x99107C10)
+                },
                 contentColor = Color.White,
                 shape = CircleShape,
                 modifier = Modifier
@@ -686,6 +782,11 @@ fun MainScreen(
         // Layer 3: Settings Modal
         if (showSettingsDialog) {
             SettingsDialog(
+                activeService = activeService,
+                onSelectService = { selected ->
+                    activeService = selected
+                    (context as? MainActivity)?.switchCloudService(selected)
+                },
                 opacity = overlayOpacity,
                 onOpacityChange = {
                     overlayOpacity = it
@@ -738,7 +839,10 @@ fun MainScreen(
                     prefs.edit().putBoolean("show_fps_counter", it).apply()
                 },
                 onReloadPage = { webView.reload() },
-                onGoHome = { webView.loadUrl(MainActivity.XBOX_CLOUD_URL) },
+                onGoHome = {
+                    (context as? MainActivity)?.applyServiceWebViewSettings(webView, activeService)
+                    webView.loadUrl(activeService.homeUrl)
+                },
                 onClearData = {
                     try {
                         CookieManager.getInstance().removeAllCookies(null)
@@ -746,7 +850,8 @@ fun MainScreen(
                         WebStorage.getInstance().deleteAllData()
                         webView.clearCache(true)
                         webView.clearHistory()
-                        webView.loadUrl(MainActivity.XBOX_CLOUD_URL)
+                        (context as? MainActivity)?.applyServiceWebViewSettings(webView, activeService)
+                        webView.loadUrl(activeService.homeUrl)
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }

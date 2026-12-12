@@ -1,5 +1,6 @@
 package com.example.controller.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
@@ -43,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -50,15 +53,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.controller.CloudService
 
 @Composable
 fun SettingsDialog(
+    activeService: CloudService = CloudService.XBOX_CLOUD,
+    onSelectService: (CloudService) -> Unit = {},
     opacity: Float,
     onOpacityChange: (Float) -> Unit,
     hapticsEnabled: Boolean,
@@ -125,7 +132,7 @@ fun SettingsDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "v1.5",
+                            text = "v${com.example.BuildConfig.VERSION_NAME}",
                             color = Color(0xFF10B981),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -176,11 +183,59 @@ fun SettingsDialog(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Synthetic Gamepad API active in WebView",
+                            text = if (activeService == CloudService.WARPLAY_CLOUD) {
+                                "Desktop Mode + Synthetic Gamepad API active"
+                            } else {
+                                "Synthetic Gamepad API active in WebView"
+                            },
                             color = Color(0xFF9CA3AF),
                             fontSize = 11.sp
                         )
                     }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Cloud Gaming Platform Switcher (Xbox Cloud vs Warplay Cloud Desktop Mode)
+                Text(
+                    text = "Cloud Gaming Platform",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CloudPlatformCard(
+                        title = "Xbox Cloud",
+                        subtitle = "xCloud • 1080p",
+                        icon = Icons.Default.SportsEsports,
+                        accentColor = Color(0xFF107C10),
+                        selected = activeService == CloudService.XBOX_CLOUD,
+                        onClick = {
+                            onDismiss()
+                            onSelectService(CloudService.XBOX_CLOUD)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("platform_xbox_button")
+                    )
+                    CloudPlatformCard(
+                        title = "Warplay Cloud",
+                        subtitle = "Desktop Mode",
+                        icon = Icons.Default.DesktopWindows,
+                        accentColor = Color(0xFF0EA5E9),
+                        selected = activeService == CloudService.WARPLAY_CLOUD,
+                        onClick = {
+                            onDismiss()
+                            onSelectService(CloudService.WARPLAY_CLOUD)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("platform_warplay_button")
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
@@ -634,20 +689,29 @@ fun SettingsDialog(
                             onDismiss()
                             onGoHome()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF107C10)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (activeService == CloudService.WARPLAY_CLOUD) {
+                                Color(0xFF0284C7)
+                            } else {
+                                Color(0xFF107C10)
+                            }
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("home_page_button")
                     ) {
                         Icon(imageVector = Icons.Default.Home, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("xCloud Home", color = Color.White)
+                        Text(
+                            text = if (activeService == CloudService.WARPLAY_CLOUD) "Warplay Home" else "xCloud Home",
+                            color = Color.White
+                        )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Reset Login & Clear Cookies (fixes blocked Microsoft sign-in / lockouts)
+                // Reset Login & Clear Cookies (fixes blocked sign-in / lockouts)
                 OutlinedButton(
                     onClick = {
                         onDismiss()
@@ -668,4 +732,74 @@ fun SettingsDialog(
         }
     }
 }
+}
+
+@Composable
+private fun CloudPlatformCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accentColor: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) accentColor.copy(alpha = 0.22f) else Color(0xFF1F2937),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) accentColor else Color(0xFF374151)
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .background(
+                        if (selected) accentColor else Color(0xFF374151),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = subtitle,
+                    color = if (selected) Color.White.copy(alpha = 0.85f) else Color(0xFF9CA3AF),
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Active",
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
 }

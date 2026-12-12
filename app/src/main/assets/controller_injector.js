@@ -1,16 +1,27 @@
 (function() {
     'use strict';
-    // Immediate safety guard: Never execute on login, account, or authentication endpoints
+    // Immediate safety guard: Never execute on third-party login, account, or OAuth endpoints
     const currentHref = (window.location && window.location.href) ? window.location.href.toLowerCase() : "";
+    const currentHost = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : "";
+    const isXboxHost = currentHost.includes("xbox.com");
+    const isWarplayHost = currentHost.includes("warplay.cloud") || currentHost.includes("warplay.");
+    const isDesktopMode = !isXboxHost && (
+        isWarplayHost ||
+        (window.AndroidBridge && typeof window.AndroidBridge.isDesktopModeRequired === 'function' && window.AndroidBridge.isDesktopModeRequired())
+    );
+
     if (
         currentHref.includes("login.live.com") ||
         currentHref.includes("login.microsoftonline.com") ||
         currentHref.includes("account.live.com") ||
         currentHref.includes("account.microsoft.com") ||
         currentHref.includes("xboxlive.com") ||
-        currentHref.includes("/auth") ||
-        currentHref.includes("signin") ||
-        currentHref.includes("oauth")
+        currentHref.includes("accounts.google.com") ||
+        currentHref.includes("steamcommunity.com") ||
+        currentHref.includes("discord.com/oauth2") ||
+        currentHref.includes("appleid.apple.com") ||
+        currentHref.includes("oauth") ||
+        (!isWarplayHost && (currentHref.includes("/auth") || currentHref.includes("signin")))
     ) {
         return;
     }
@@ -23,7 +34,7 @@
     }
     window.__GFN_CONTROLLER_INJECTED__ = true;
 
-    console.log("[GFNxCloud] Initializing virtual Xbox controller injector v1.6...");
+    console.log("[GFNxCloud] Initializing virtual Xbox controller injector v1.7 (desktopMode=" + isDesktopMode + ")...");
 
     const rawButtons = new Float32Array(17);
     const rawAxes = new Float32Array(4);
@@ -481,12 +492,27 @@
         };
     }
 
+    function isUserTypingInField() {
+        try {
+            const active = document.activeElement;
+            if (!active) return false;
+            const tag = (active.tagName || '').toUpperCase();
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+            if (active.isContentEditable) return true;
+        } catch (e) {}
+        return false;
+    }
+
     function ensureStreamActiveFocus() {
         try {
+            if (isUserTypingInField()) {
+                return;
+            }
             if (typeof window.focus === 'function') {
                 window.focus();
             }
             const streamEl = document.querySelector('video') ||
+                             document.querySelector('canvas') ||
                              document.querySelector('[data-testid="media-container"]') ||
                              document.querySelector('#game-stream') ||
                              document.body;
@@ -658,17 +684,194 @@
             Document.prototype.hasFocus = function() { return true; };
         }
 
-        // Spoof Windows Desktop Edge platform to unlock 1080p 60fps desktop stream tier
-        const desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+        // Spoof Windows Desktop platform to unlock 1080p 60fps desktop stream tier & Desktop Mode sites
+        const desktopUa = isDesktopMode
+            ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
         Object.defineProperty(navigator, 'userAgent', { get: () => desktopUa, configurable: true });
         Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true });
         Object.defineProperty(navigator, 'appVersion', { get: () => desktopUa.replace(/^Mozilla\//, ''), configurable: true });
-        if (navigator.userAgentData) {
-            Object.defineProperty(navigator.userAgentData, 'platform', { get: () => 'Windows', configurable: true });
-            Object.defineProperty(navigator.userAgentData, 'mobile', { get: () => false, configurable: true });
+
+        const desktopBrands = isDesktopMode
+            ? [
+                { brand: 'Google Chrome', version: '131' },
+                { brand: 'Chromium', version: '131' },
+                { brand: 'Not_A Brand', version: '24' }
+              ]
+            : [
+                { brand: 'Microsoft Edge', version: '131' },
+                { brand: 'Chromium', version: '131' },
+                { brand: 'Not_A Brand', version: '24' }
+              ];
+
+        const desktopUaData = {
+            brands: desktopBrands,
+            mobile: false,
+            platform: 'Windows',
+            getHighEntropyValues: async function() {
+                return {
+                    architecture: 'x86',
+                    bitness: '64',
+                    brands: desktopBrands,
+                    fullVersionList: desktopBrands.map(b => ({ brand: b.brand, version: b.version + '.0.0.0' })),
+                    mobile: false,
+                    model: '',
+                    platform: 'Windows',
+                    platformVersion: '15.0.0',
+                    uaFullVersion: '131.0.0.0'
+                };
+            },
+            toJSON: function() {
+                return { brands: desktopBrands, mobile: false, platform: 'Windows' };
+            }
+        };
+        try {
+            Object.defineProperty(navigator, 'userAgentData', { get: () => desktopUaData, configurable: true });
+        } catch (e) {
+            if (navigator.userAgentData) {
+                Object.defineProperty(navigator.userAgentData, 'platform', { get: () => 'Windows', configurable: true });
+                Object.defineProperty(navigator.userAgentData, 'mobile', { get: () => false, configurable: true });
+            }
         }
 
-        // Spoof MediaCapabilities so xCloud never downgrades stream to 30fps
+        // Full Desktop Mode spoofing for desktop-only cloud platforms (e.g. warplay.cloud)
+        if (isDesktopMode) {
+            try {
+                Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
+            } catch (e) {}
+
+            // Spoof desktop screen resolution when phone reports a smaller logical screen
+            try {
+                if (window.screen && (window.screen.width < 1280 || window.screen.height < 720)) {
+                    Object.defineProperty(window.screen, 'width', { get: () => 1920, configurable: true });
+                    Object.defineProperty(window.screen, 'height', { get: () => 1080, configurable: true });
+                    Object.defineProperty(window.screen, 'availWidth', { get: () => 1920, configurable: true });
+                    Object.defineProperty(window.screen, 'availHeight', { get: () => 1040, configurable: true });
+                }
+            } catch (e) {}
+
+            // Spoof desktop fine pointer & hover media queries so desktop-only UI gates unlock
+            try {
+                const origMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
+                if (origMatchMedia) {
+                    window.matchMedia = function(query) {
+                        const res = origMatchMedia(query);
+                        if (typeof query !== 'string') return res;
+                        const q = query.toLowerCase();
+                        let forced = null;
+                        if (q.includes('pointer: coarse') || q.includes('any-pointer: coarse') || q.includes('hover: none') || q.includes('any-hover: none')) {
+                            forced = false;
+                        } else if (q.includes('pointer: fine') || q.includes('any-pointer: fine') || q.includes('hover: hover') || q.includes('any-hover: hover')) {
+                            forced = true;
+                        }
+                        if (forced === null) return res;
+                        return {
+                            matches: forced,
+                            media: res.media || query,
+                            onchange: null,
+                            addListener: function() {},
+                            removeListener: function() {},
+                            addEventListener: function() {},
+                            removeEventListener: function() {},
+                            dispatchEvent: function() { return false; }
+                        };
+                    };
+                }
+            } catch (e) {}
+
+            // Force desktop 1280px layout viewport and prevent SPAs from reverting to device-width
+            const DESKTOP_VIEWPORT_CONTENT = 'width=1280, minimum-scale=0.25, maximum-scale=3.0, user-scalable=yes';
+            function enforceDesktopViewport() {
+                try {
+                    const head = document.head || document.documentElement;
+                    if (!head) return;
+                    let meta = document.querySelector('meta[name="viewport"]');
+                    if (!meta) {
+                        meta = document.createElement('meta');
+                        meta.name = 'viewport';
+                        meta.content = DESKTOP_VIEWPORT_CONTENT;
+                        head.appendChild(meta);
+                        window.dispatchEvent(new Event('resize'));
+                    } else if (meta.getAttribute('content') !== DESKTOP_VIEWPORT_CONTENT) {
+                        meta.setAttribute('content', DESKTOP_VIEWPORT_CONTENT);
+                        window.dispatchEvent(new Event('resize'));
+                    }
+                } catch (e) {}
+            }
+            enforceDesktopViewport();
+            window.addEventListener('DOMContentLoaded', enforceDesktopViewport);
+            window.addEventListener('load', enforceDesktopViewport);
+            try {
+                const vpObserver = new MutationObserver(() => enforceDesktopViewport());
+                const obsTarget = document.head || document.documentElement;
+                if (obsTarget) {
+                    vpObserver.observe(obsTarget, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+                }
+            } catch (e) {}
+
+            // Clean CSS-based Fullscreen API shim so Warplay's fullscreen stream button expands
+            // edge-to-edge while keeping our Compose virtual controller overlay ALWAYS on top
+            try {
+                let simulatedFsEl = null;
+                let savedInlineStyle = '';
+
+                function dispatchFsChange() {
+                    try { document.dispatchEvent(new Event('fullscreenchange')); } catch (e) {}
+                    try { document.dispatchEvent(new Event('webkitfullscreenchange')); } catch (e) {}
+                    try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+                }
+
+                Object.defineProperty(document, 'fullscreenEnabled', { get: () => true, configurable: true });
+                Object.defineProperty(document, 'webkitFullscreenEnabled', { get: () => true, configurable: true });
+                Object.defineProperty(document, 'fullscreenElement', { get: () => simulatedFsEl, configurable: true });
+                Object.defineProperty(document, 'webkitFullscreenElement', { get: () => simulatedFsEl, configurable: true });
+
+                const shimRequestFullscreen = function() {
+                    try {
+                        if (simulatedFsEl && simulatedFsEl !== this) {
+                            simulatedFsEl.setAttribute('style', savedInlineStyle);
+                        }
+                        simulatedFsEl = this;
+                        savedInlineStyle = this.getAttribute('style') || '';
+                        this.style.position = 'fixed';
+                        this.style.top = '0';
+                        this.style.left = '0';
+                        this.style.width = '100vw';
+                        this.style.height = '100vh';
+                        this.style.maxWidth = '100vw';
+                        this.style.maxHeight = '100vh';
+                        this.style.zIndex = '2147483640';
+                        this.style.backgroundColor = '#000';
+                        dispatchFsChange();
+                    } catch (e) {}
+                    return Promise.resolve();
+                };
+
+                const shimExitFullscreen = function() {
+                    try {
+                        if (simulatedFsEl) {
+                            simulatedFsEl.setAttribute('style', savedInlineStyle);
+                            simulatedFsEl = null;
+                            savedInlineStyle = '';
+                            dispatchFsChange();
+                        }
+                    } catch (e) {}
+                    return Promise.resolve();
+                };
+
+                if (typeof Element !== 'undefined' && Element.prototype) {
+                    Element.prototype.requestFullscreen = shimRequestFullscreen;
+                    Element.prototype.webkitRequestFullscreen = shimRequestFullscreen;
+                    if (!Element.prototype.requestPointerLock) {
+                        Element.prototype.requestPointerLock = function() { return Promise.resolve(); };
+                    }
+                }
+                document.exitFullscreen = shimExitFullscreen;
+                document.webkitExitFullscreen = shimExitFullscreen;
+            } catch (e) {}
+        }
+
+        // Spoof MediaCapabilities so cloud streams never downgrade to 30fps
         if (navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
             const origDecodingInfo = navigator.mediaCapabilities.decodingInfo.bind(navigator.mediaCapabilities);
             navigator.mediaCapabilities.decodingInfo = async function(config) {
@@ -699,7 +902,9 @@
     }
 
     // 2. SDP Munging: Force 60+ FPS framerate, H.264 Level 4.2 & 35 Mbps bandwidth in WebRTC negotiation
+    // Scoped strictly to Xbox Cloud Gaming so third-party WebRTC gateways (e.g. Warplay) never fail SDP validation
     function force60FpsSdp(sdp) {
+        if (!isXboxHost) return sdp;
         if (!sdp || typeof sdp !== 'string') return sdp;
         try {
             const lines = sdp.split(/\r?\n/);
@@ -1186,6 +1391,47 @@
                 notifyPendingOngamepadconnected();
             }
         });
+
+        patchSameOriginIframes();
+    }
+
+    function patchSameOriginIframes() {
+        if (!isDesktopMode) return;
+        try {
+            const iframes = document.querySelectorAll('iframe');
+            iframes.forEach(frame => {
+                try {
+                    const cw = frame.contentWindow;
+                    if (!cw || cw.__GFN_IFRAME_PATCHED__) return;
+                    cw.__GFN_IFRAME_PATCHED__ = true;
+                    if (cw.navigator) {
+                        try {
+                            Object.defineProperty(cw.navigator, 'getGamepads', {
+                                value: virtualGetGamepads,
+                                writable: true,
+                                configurable: true,
+                                enumerable: true
+                            });
+                        } catch (e) {
+                            cw.navigator.getGamepads = virtualGetGamepads;
+                        }
+                        try {
+                            Object.defineProperty(cw.navigator, 'webkitGetGamepads', {
+                                value: virtualGetGamepads,
+                                writable: true,
+                                configurable: true
+                            });
+                        } catch (e) {}
+                    }
+                    try {
+                        const ev = createGamepadEvent('gamepadconnected', currentSnapshot);
+                        cw.dispatchEvent(ev);
+                    } catch (e) {}
+                } catch (e) {
+                    // Cross-origin iframe - ignore safely
+                }
+            });
+        } catch (e) {}
     }
 
     setInterval(monitorStreamVideo, 1200);
