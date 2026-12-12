@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
@@ -72,6 +73,8 @@ fun SettingsDialog(
     onHapticsToggle: (Boolean) -> Unit,
     overlayVisible: Boolean,
     onOverlayToggle: (Boolean) -> Unit,
+    keyboardVisible: Boolean = false,
+    onKeyboardToggle: (Boolean) -> Unit = {},
     gfnStickCurveEnabled: Boolean = true,
     onGfnStickCurveToggle: (Boolean) -> Unit = {},
     force60FpsEnabled: Boolean = true,
@@ -322,6 +325,51 @@ fun SettingsDialog(
                             checkedTrackColor = Color(0xFF107C10)
                         ),
                         modifier = Modifier.testTag("overlay_visibility_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // On-Screen PC Keyboard Switch (QWERTY + FN/Gaming keys + Text Input)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Keyboard,
+                                contentDescription = null,
+                                tint = Color(0xFF0EA5E9),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Show On-Screen PC Keyboard",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Text(
+                            text = "QWERTY, WASD, F1–F12, ESC, Alt+Tab & quick text typing for PC games and logins",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(start = 30.dp, top = 2.dp)
+                        )
+                    }
+                    Switch(
+                        checked = keyboardVisible,
+                        onCheckedChange = {
+                            onKeyboardToggle(it)
+                            if (it) onDismiss()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF0EA5E9)
+                        ),
+                        modifier = Modifier.testTag("keyboard_visibility_switch")
                     )
                 }
 

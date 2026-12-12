@@ -27,8 +27,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -38,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -69,12 +72,15 @@ import com.example.controller.CloudService
 import com.example.controller.ControllerStateManager
 import com.example.controller.ui.GFNControllerOverlay
 import com.example.controller.ui.SettingsDialog
+import com.example.controller.ui.VirtualKeySpec
+import com.example.controller.ui.VirtualKeyboardOverlay
 import com.example.controller.ui.XboxLogoIcon
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -266,8 +272,101 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         stateManager.resetAll()
+        releaseAllVirtualKeys()
         super.onPause()
         webViewInstance?.onPause()
+    }
+
+    fun dispatchVirtualKey(
+        isDown: Boolean,
+        key: String,
+        code: String,
+        keyCode: Int,
+        shift: Boolean,
+        ctrl: Boolean,
+        alt: Boolean,
+        meta: Boolean
+    ) {
+        val wv = webViewInstance ?: return
+        val qKey = JSONObject.quote(key)
+        val qCode = JSONObject.quote(code)
+        val js = """
+            (function() {
+                if (typeof window.dispatchVirtualKey === 'function') {
+                    window.dispatchVirtualKey($isDown, $qKey, $qCode, $keyCode, $shift, $ctrl, $alt, $meta);
+                    return;
+                }
+                var target = (document.activeElement && document.activeElement !== document.body)
+                    ? document.activeElement
+                    : (document.querySelector('canvas') || document.querySelector('video') || document.body || document);
+                if (!target) return;
+                var type = $isDown ? 'keydown' : 'keyup';
+                var ev = new KeyboardEvent(type, {
+                    key: $qKey, code: $qCode, keyCode: $keyCode, which: $keyCode,
+                    shiftKey: $shift, ctrlKey: $ctrl, altKey: $alt, metaKey: $meta,
+                    bubbles: true, cancelable: true, composed: true
+                });
+                try { Object.defineProperty(ev, 'keyCode', { get: function() { return $keyCode; } }); } catch(e) {}
+                try { Object.defineProperty(ev, 'which', { get: function() { return $keyCode; } }); } catch(e) {}
+                target.dispatchEvent(ev);
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
+    }
+
+    fun dispatchVirtualKeyCombo(keys: List<VirtualKeySpec>) {
+        if (keys.isEmpty()) return
+        val wv = webViewInstance ?: return
+        var shift = false
+        var ctrl = false
+        var alt = false
+        var meta = false
+        keys.forEach { k ->
+            when (k.code) {
+                "ShiftLeft", "ShiftRight" -> shift = true
+                "ControlLeft", "ControlRight" -> ctrl = true
+                "AltLeft", "AltRight" -> alt = true
+                "MetaLeft", "MetaRight" -> meta = true
+            }
+            dispatchVirtualKey(true, k.key, k.code, k.keyCode, shift, ctrl, alt, meta)
+        }
+        wv.postDelayed({
+            keys.asReversed().forEach { k ->
+                dispatchVirtualKey(false, k.key, k.code, k.keyCode, false, false, false, false)
+            }
+        }, 60L)
+    }
+
+    fun typeVirtualText(text: String, pressEnter: Boolean) {
+        val wv = webViewInstance ?: return
+        val qText = JSONObject.quote(text)
+        val js = """
+            (function() {
+                if (typeof window.typeVirtualText === 'function') {
+                    window.typeVirtualText($qText, $pressEnter);
+                    return;
+                }
+                var el = document.activeElement;
+                if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && !el.readOnly && !el.disabled) {
+                    var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                    var setter = desc && desc.set ? desc.set.bind(el) : function(v) { el.value = v; };
+                    setter((el.value || '') + $qText);
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    if ($pressEnter && el.form) {
+                        try { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); } catch(e) {}
+                    }
+                }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
+    }
+
+    fun releaseAllVirtualKeys() {
+        webViewInstance?.evaluateJavascript(
+            "window.releaseAllVirtualKeys && window.releaseAllVirtualKeys();",
+            null
+        )
     }
 
     override fun onDestroy() {
@@ -596,6 +695,7 @@ fun MainScreen(
     var overlayOpacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.9f)) }
     var hapticsEnabled by remember { mutableStateOf(prefs.getBoolean("haptics_enabled", true)) }
     var isOverlayVisible by remember { mutableStateOf(true) }
+    var isKeyboardVisible by remember { mutableStateOf(false) }
     var force60FpsEnabled by remember { mutableStateOf(prefs.getBoolean("force_60fps", true)) }
     var motionSmoothingEnabled by remember { mutableStateOf(prefs.getBoolean("motion_smoothing", true)) }
     var clarityBoostEnabled by remember { mutableStateOf(prefs.getBoolean("clarity_boost", false)) }
@@ -608,11 +708,11 @@ fun MainScreen(
 
     val webView = remember { getWebView() }
 
-    BackHandler(enabled = showSettingsDialog || canGoBack) {
-        if (showSettingsDialog) {
-            showSettingsDialog = false
-        } else if (webView.canGoBack()) {
-            webView.goBack()
+    BackHandler(enabled = showSettingsDialog || isKeyboardVisible || canGoBack) {
+        when {
+            showSettingsDialog -> showSettingsDialog = false
+            isKeyboardVisible -> isKeyboardVisible = false
+            webView.canGoBack() -> webView.goBack()
         }
     }
 
@@ -756,27 +856,78 @@ fun MainScreen(
                 modifier = Modifier.testTag("gfn_controller_overlay")
             )
         } else {
-            // Floating Restore Button when overlay is hidden (for logging in / browsing games)
-            FloatingActionButton(
-                onClick = { isOverlayVisible = true },
-                containerColor = if (activeService == CloudService.WARPLAY_CLOUD) {
-                    Color(0x990284C7)
-                } else {
-                    Color(0x99107C10)
-                },
-                contentColor = Color.White,
-                shape = CircleShape,
+            // Floating Restore & Keyboard Buttons when controller overlay is hidden
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .size(48.dp)
-                    .testTag("show_controller_fab")
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.SportsEsports,
-                    contentDescription = "Show Controller"
-                )
+                FloatingActionButton(
+                    onClick = { isKeyboardVisible = !isKeyboardVisible },
+                    containerColor = if (isKeyboardVisible) Color(0xCC0EA5E9) else Color(0x991E293B),
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("toggle_keyboard_fab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Keyboard,
+                        contentDescription = "Toggle PC Keyboard"
+                    )
+                }
+
+                FloatingActionButton(
+                    onClick = { isOverlayVisible = true },
+                    containerColor = if (activeService == CloudService.WARPLAY_CLOUD) {
+                        Color(0x990284C7)
+                    } else {
+                        Color(0x99107C10)
+                    },
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("show_controller_fab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SportsEsports,
+                        contentDescription = "Show Controller"
+                    )
+                }
             }
+        }
+
+        // Layer 2.5: Virtual PC Gaming Keyboard Overlay (Bottom Docked)
+        if (isKeyboardVisible) {
+            val keyboardAccent = if (activeService == CloudService.WARPLAY_CLOUD) {
+                Color(0xFF0EA5E9)
+            } else {
+                Color(0xFF107C10)
+            }
+            VirtualKeyboardOverlay(
+                accentColor = keyboardAccent,
+                hapticsEnabled = hapticsEnabled,
+                onTriggerHaptic = onHapticClick,
+                onKeyEvent = { isDown, key, code, keyCode, shift, ctrl, alt, meta ->
+                    (context as? MainActivity)?.dispatchVirtualKey(
+                        isDown, key, code, keyCode, shift, ctrl, alt, meta
+                    )
+                },
+                onKeyCombo = { keys ->
+                    (context as? MainActivity)?.dispatchVirtualKeyCombo(keys)
+                },
+                onSendText = { text, pressEnter ->
+                    (context as? MainActivity)?.typeVirtualText(text, pressEnter)
+                },
+                onReleaseAllKeys = {
+                    (context as? MainActivity)?.releaseAllVirtualKeys()
+                },
+                onDismiss = { isKeyboardVisible = false },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
 
         // Layer 3: Settings Modal
@@ -802,6 +953,8 @@ fun MainScreen(
                 },
                 overlayVisible = isOverlayVisible,
                 onOverlayToggle = { isOverlayVisible = it },
+                keyboardVisible = isKeyboardVisible,
+                onKeyboardToggle = { isKeyboardVisible = it },
                 gfnStickCurveEnabled = gfnStickCurveEnabled,
                 onGfnStickCurveToggle = {
                     gfnStickCurveEnabled = it

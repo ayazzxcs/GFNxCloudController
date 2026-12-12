@@ -1436,5 +1436,272 @@
 
     setInterval(monitorStreamVideo, 1200);
 
-    console.log("[GFNxCloud] Virtual Xbox Gamepad and 60+ FPS Optimizer ready");
+    // =========================================================================
+    // VIRTUAL PC KEYBOARD ENGINE (Cloud Stream + Web Input Support)
+    // =========================================================================
+    const activeVirtualKeys = new Map();
+
+    function buildKeyboardEvent(type, key, code, keyCode, mods) {
+        const opts = {
+            key: key,
+            code: code,
+            keyCode: keyCode,
+            which: keyCode,
+            charCode: type === 'keypress' ? keyCode : 0,
+            shiftKey: !!(mods && mods.shift),
+            ctrlKey: !!(mods && mods.ctrl),
+            altKey: !!(mods && mods.alt),
+            metaKey: !!(mods && mods.meta),
+            bubbles: true,
+            cancelable: true,
+            composed: true
+        };
+        const ev = new KeyboardEvent(type, opts);
+        try {
+            Object.defineProperty(ev, 'keyCode', { get: () => keyCode });
+            Object.defineProperty(ev, 'which', { get: () => keyCode });
+            if (type === 'keypress') {
+                Object.defineProperty(ev, 'charCode', { get: () => keyCode });
+            }
+        } catch (e) {}
+        return ev;
+    }
+
+    function getKeyboardTarget(doc) {
+        try {
+            const active = doc.activeElement;
+            if (active && active !== doc.body && active !== doc.documentElement) {
+                return active;
+            }
+            return doc.querySelector('canvas') ||
+                   doc.querySelector('video') ||
+                   doc.querySelector('[data-testid="media-container"]') ||
+                   doc.querySelector('#game-stream') ||
+                   doc.body ||
+                   doc.documentElement;
+        } catch (e) {
+            return doc.body || doc;
+        }
+    }
+
+    function applyEditableInputMutation(el, key, mods) {
+        if (!el || (mods && (mods.ctrl || mods.alt || mods.meta))) return false;
+        const tag = (el.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA') {
+            if (el.readOnly || el.disabled) return false;
+            const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            const setNativeValue = desc && desc.set ? desc.set.bind(el) : (v => { el.value = v; });
+
+            const val = el.value || '';
+            const start = (typeof el.selectionStart === 'number') ? el.selectionStart : val.length;
+            const end = (typeof el.selectionEnd === 'number') ? el.selectionEnd : val.length;
+
+            if (key === 'Backspace') {
+                if (start !== end) {
+                    setNativeValue(val.slice(0, start) + val.slice(end));
+                    try { el.setSelectionRange(start, start); } catch (e) {}
+                } else if (start > 0) {
+                    setNativeValue(val.slice(0, start - 1) + val.slice(end));
+                    try { el.setSelectionRange(start - 1, start - 1); } catch (e) {}
+                }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+            } else if (key === 'Delete') {
+                if (start !== end) {
+                    setNativeValue(val.slice(0, start) + val.slice(end));
+                    try { el.setSelectionRange(start, start); } catch (e) {}
+                } else if (end < val.length) {
+                    setNativeValue(val.slice(0, start) + val.slice(end + 1));
+                    try { el.setSelectionRange(start, start); } catch (e) {}
+                }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+            } else if (key === 'Enter') {
+                if (tag === 'TEXTAREA') {
+                    setNativeValue(val.slice(0, start) + '\n' + val.slice(end));
+                    try { el.setSelectionRange(start + 1, start + 1); } catch (e) {}
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                } else if (el.form) {
+                    try { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); } catch (e) {}
+                }
+                return true;
+            } else if (key && key.length === 1) {
+                setNativeValue(val.slice(0, start) + key + val.slice(end));
+                try { el.setSelectionRange(start + 1, start + 1); } catch (e) {}
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+            }
+        } else if (el.isContentEditable) {
+            if (key === 'Backspace') {
+                try { document.execCommand('delete', false, null); } catch (e) {}
+                return true;
+            } else if (key === 'Enter') {
+                try { document.execCommand('insertLineBreak', false, null); } catch (e) {}
+                return true;
+            } else if (key && key.length === 1) {
+                try { document.execCommand('insertText', false, key); } catch (e) {}
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function dispatchKeyToDoc(doc, isDown, key, code, keyCode, mods) {
+        try {
+            const target = getKeyboardTarget(doc);
+            if (!target) return;
+            const type = isDown ? 'keydown' : 'keyup';
+            const ev = buildKeyboardEvent(type, key, code, keyCode, mods);
+            target.dispatchEvent(ev);
+
+            if (isDown && key && key.length === 1) {
+                const kp = buildKeyboardEvent('keypress', key, code, keyCode, mods);
+                target.dispatchEvent(kp);
+            }
+            if (isDown) {
+                applyEditableInputMutation(doc.activeElement, key, mods);
+            }
+        } catch (e) {}
+    }
+
+    window.dispatchVirtualKey = function(isDown, key, code, keyCode, shift, ctrl, alt, meta) {
+        const mods = { shift: !!shift, ctrl: !!ctrl, alt: !!alt, meta: !!meta };
+        if (isDown) {
+            activeVirtualKeys.set(code, { key, code, keyCode, mods });
+        } else {
+            activeVirtualKeys.delete(code);
+        }
+
+        if (!isUserTypingInField()) {
+            ensureStreamActiveFocus();
+        }
+
+        dispatchKeyToDoc(document, isDown, key, code, keyCode, mods);
+
+        // Forward to same-origin iframes (for embedded WebRTC stream players)
+        try {
+            const iframes = document.querySelectorAll('iframe');
+            iframes.forEach(frame => {
+                try {
+                    if (frame.contentDocument) {
+                        dispatchKeyToDoc(frame.contentDocument, isDown, key, code, keyCode, mods);
+                    }
+                } catch (e) {}
+            });
+        } catch (e) {}
+    };
+
+    window.releaseAllVirtualKeys = function() {
+        const held = Array.from(activeVirtualKeys.values());
+        activeVirtualKeys.clear();
+        held.forEach(info => {
+            window.dispatchVirtualKey(false, info.key, info.code, info.keyCode, false, false, false, false);
+        });
+    };
+
+    const CHAR_KEY_MAP = {
+        ' ': { code: 'Space', keyCode: 32, shift: false },
+        '-': { code: 'Minus', keyCode: 189, shift: false },
+        '_': { code: 'Minus', keyCode: 189, shift: true },
+        '=': { code: 'Equal', keyCode: 187, shift: false },
+        '+': { code: 'Equal', keyCode: 187, shift: true },
+        '[': { code: 'BracketLeft', keyCode: 219, shift: false },
+        '{': { code: 'BracketLeft', keyCode: 219, shift: true },
+        ']': { code: 'BracketRight', keyCode: 221, shift: false },
+        '}': { code: 'BracketRight', keyCode: 221, shift: true },
+        '\\': { code: 'Backslash', keyCode: 220, shift: false },
+        '|': { code: 'Backslash', keyCode: 220, shift: true },
+        ';': { code: 'Semicolon', keyCode: 186, shift: false },
+        ':': { code: 'Semicolon', keyCode: 186, shift: true },
+        "'": { code: 'Quote', keyCode: 222, shift: false },
+        '"': { code: 'Quote', keyCode: 222, shift: true },
+        ',': { code: 'Comma', keyCode: 188, shift: false },
+        '<': { code: 'Comma', keyCode: 188, shift: true },
+        '.': { code: 'Period', keyCode: 190, shift: false },
+        '>': { code: 'Period', keyCode: 190, shift: true },
+        '/': { code: 'Slash', keyCode: 191, shift: false },
+        '?': { code: 'Slash', keyCode: 191, shift: true },
+        '`': { code: 'Backquote', keyCode: 192, shift: false },
+        '~': { code: 'Backquote', keyCode: 192, shift: true },
+        '!': { code: 'Digit1', keyCode: 49, shift: true },
+        '@': { code: 'Digit2', keyCode: 50, shift: true },
+        '#': { code: 'Digit3', keyCode: 51, shift: true },
+        '$': { code: 'Digit4', keyCode: 52, shift: true },
+        '%': { code: 'Digit5', keyCode: 53, shift: true },
+        '^': { code: 'Digit6', keyCode: 54, shift: true },
+        '&': { code: 'Digit7', keyCode: 55, shift: true },
+        '*': { code: 'Digit8', keyCode: 56, shift: true },
+        '(': { code: 'Digit9', keyCode: 57, shift: true },
+        ')': { code: 'Digit0', keyCode: 48, shift: true }
+    };
+
+    function resolveCharKey(ch) {
+        if (CHAR_KEY_MAP[ch]) return CHAR_KEY_MAP[ch];
+        const codePt = ch.charCodeAt(0);
+        if (codePt >= 97 && codePt <= 122) {
+            const upper = ch.toUpperCase();
+            return { code: 'Key' + upper, keyCode: upper.charCodeAt(0), shift: false };
+        }
+        if (codePt >= 65 && codePt <= 90) {
+            return { code: 'Key' + ch, keyCode: codePt, shift: true };
+        }
+        if (codePt >= 48 && codePt <= 57) {
+            return { code: 'Digit' + ch, keyCode: codePt, shift: false };
+        }
+        return { code: 'Unidentified', keyCode: codePt, shift: false };
+    }
+
+    window.typeVirtualText = function(text, pressEnter) {
+        if (!text && !pressEnter) return;
+        const active = document.activeElement;
+        const isEditable = isUserTypingInField() && active;
+
+        if (isEditable && text) {
+            for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                const info = resolveCharKey(ch);
+                window.dispatchVirtualKey(true, ch, info.code, info.keyCode, info.shift, false, false, false);
+                window.dispatchVirtualKey(false, ch, info.code, info.keyCode, info.shift, false, false, false);
+            }
+            if (pressEnter) {
+                window.dispatchVirtualKey(true, 'Enter', 'Enter', 13, false, false, false, false);
+                window.dispatchVirtualKey(false, 'Enter', 'Enter', 13, false, false, false, false);
+            }
+            return;
+        }
+
+        // For cloud game streams (<video>/<canvas>), pace keystrokes slightly so remote Windows/Linux VM captures every char
+        const chars = text ? Array.from(text) : [];
+        let delayMs = 0;
+        chars.forEach(ch => {
+            const info = resolveCharKey(ch);
+            const tDown = delayMs;
+            const tUp = delayMs + 22;
+            setTimeout(() => {
+                if (info.shift) {
+                    window.dispatchVirtualKey(true, 'Shift', 'ShiftLeft', 16, true, false, false, false);
+                }
+                window.dispatchVirtualKey(true, ch, info.code, info.keyCode, info.shift, false, false, false);
+            }, tDown);
+            setTimeout(() => {
+                window.dispatchVirtualKey(false, ch, info.code, info.keyCode, info.shift, false, false, false);
+                if (info.shift) {
+                    window.dispatchVirtualKey(false, 'Shift', 'ShiftLeft', 16, false, false, false, false);
+                }
+            }, tUp);
+            delayMs += 42;
+        });
+
+        if (pressEnter) {
+            setTimeout(() => {
+                window.dispatchVirtualKey(true, 'Enter', 'Enter', 13, false, false, false, false);
+            }, delayMs + 10);
+            setTimeout(() => {
+                window.dispatchVirtualKey(false, 'Enter', 'Enter', 13, false, false, false, false);
+            }, delayMs + 45);
+        }
+    };
+
+    console.log("[GFNxCloud] Virtual Xbox Gamepad, Keyboard, and 60+ FPS Optimizer ready");
 })();
