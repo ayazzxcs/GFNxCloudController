@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -75,19 +76,22 @@ fun SettingsDialog(
     onOverlayToggle: (Boolean) -> Unit,
     keyboardVisible: Boolean = false,
     onKeyboardToggle: (Boolean) -> Unit = {},
+    coolModeEnabled: Boolean = true,
+    thermalStatusLabel: String = "Cool",
+    onCoolModeToggle: (Boolean) -> Unit = {},
     gfnStickCurveEnabled: Boolean = true,
     onGfnStickCurveToggle: (Boolean) -> Unit = {},
-    force60FpsEnabled: Boolean = true,
+    force60FpsEnabled: Boolean = false,
     onForce60FpsToggle: (Boolean) -> Unit = {},
-    motionSmoothingEnabled: Boolean = true,
+    motionSmoothingEnabled: Boolean = false,
     onMotionSmoothingToggle: (Boolean) -> Unit = {},
     gfnReflexEnabled: Boolean = true,
     onGfnReflexToggle: (Boolean) -> Unit = {},
-    gfnVividEnabled: Boolean = true,
+    gfnVividEnabled: Boolean = false,
     onGfnVividToggle: (Boolean) -> Unit = {},
-    clarityBoostEnabled: Boolean = true,
+    clarityBoostEnabled: Boolean = false,
     onClarityBoostToggle: (Boolean) -> Unit = {},
-    showFpsCounter: Boolean = true,
+    showFpsCounter: Boolean = false,
     onShowFpsCounterToggle: (Boolean) -> Unit = {},
     onReloadPage: () -> Unit,
     onGoHome: () -> Unit,
@@ -241,7 +245,73 @@ fun SettingsDialog(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Cool Gaming Mode (Anti-Overheating) Card
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (coolModeEnabled) Color(0xFF0C2434) else Color(0xFF1F2937),
+                    border = BorderStroke(
+                        1.dp,
+                        if (coolModeEnabled) Color(0xFF38BDF8) else Color(0xFF374151)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.AcUnit,
+                                    contentDescription = null,
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Cool Gaming Mode",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = thermalStatusLabel,
+                                    color = if (thermalStatusLabel.contains("Hot") || thermalStatusLabel.contains("Warm")) {
+                                        Color(0xFFF59E0B)
+                                    } else {
+                                        Color(0xFF38BDF8)
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "Locks 60Hz display, uses zero-copy Hardware Video Overlay & disables heavy GPU shaders to stop phone heating",
+                                color = Color(0xFF9CA3AF),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(start = 26.dp, top = 2.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = coolModeEnabled,
+                            onCheckedChange = onCoolModeToggle,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = Color(0xFF0284C7)
+                            ),
+                            modifier = Modifier.testTag("cool_mode_switch")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // Opacity Slider
                 Text(
@@ -433,14 +503,14 @@ fun SettingsDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Unlock 120Hz / 60+ FPS & Max Bitrate",
+                                text = "120Hz High Refresh & Ultra Bitrate",
                                 color = Color.White,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         Text(
-                            text = "Requests up to 120 FPS via WebRTC SDP, 30 Mbps bandwidth & native 120Hz display refresh",
+                            text = "Optional boost (increases phone heat & battery drain; keep OFF for cool 60Hz / 15 Mbps gaming)",
                             color = Color(0xFF9CA3AF),
                             fontSize = 11.sp,
                             modifier = Modifier.padding(start = 26.dp, top = 2.dp)
@@ -596,14 +666,14 @@ fun SettingsDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "GeForce NOW Vivid Colors & Contrast",
+                                text = "Vivid Colors & Contrast (Uses GPU)",
                                 color = Color.White,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         Text(
-                            text = "Digital Vibrance profile enhancing dynamic range and punchy console colors",
+                            text = "Applies live GPU video shader for richer colors (OFF in Cool Mode to keep phone cool)",
                             color = Color(0xFF9CA3AF),
                             fontSize = 11.sp,
                             modifier = Modifier.padding(start = 26.dp, top = 2.dp)
@@ -638,14 +708,14 @@ fun SettingsDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Clarity Boost (Visual Sharpening)",
+                                text = "Clarity Boost Sharpening (Uses GPU)",
                                 color = Color.White,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         Text(
-                            text = "Sharpens stream edges and enhances texture contrast (similar to Microsoft Edge)",
+                            text = "Sharpens video edges with a GPU shader (keep OFF in Cool Mode for lowest temperature)",
                             color = Color(0xFF9CA3AF),
                             fontSize = 11.sp,
                             modifier = Modifier.padding(start = 26.dp, top = 2.dp)

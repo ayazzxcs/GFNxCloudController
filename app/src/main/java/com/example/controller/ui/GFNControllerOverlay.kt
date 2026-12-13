@@ -99,10 +99,10 @@ fun GFNControllerOverlay(
         }
     }
 
+    val itemAlpha = if (opacity >= 0.99f) Modifier else Modifier.alpha(opacity)
+
     BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .alpha(opacity)
+        modifier = modifier.fillMaxSize()
     ) {
         val screenHeight = maxHeight
         val centerY = screenHeight / 2
@@ -114,6 +114,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 22.dp)
+                .then(itemAlpha)
                 .testTag("top_center_controls"),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -150,7 +151,8 @@ fun GFNControllerOverlay(
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 18.dp, top = 14.dp),
+                .padding(end = 18.dp, top = 14.dp)
+                .then(itemAlpha),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (showFps) {
@@ -180,6 +182,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 24.dp, top = 22.dp)
+                .then(itemAlpha)
                 .testTag("btn_lt")
         )
 
@@ -193,6 +196,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 120.dp, top = 22.dp)
+                .then(itemAlpha)
                 .testTag("btn_lb")
         )
 
@@ -210,6 +214,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = dpadCenterX, top = centerY - dpadSpacing - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_dpad_up")
         )
 
@@ -222,6 +227,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = dpadCenterX, top = centerY + dpadSpacing - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_dpad_down")
         )
 
@@ -234,6 +240,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 24.dp, top = centerY - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_dpad_left")
         )
 
@@ -246,6 +253,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = dpadCenterX + dpadSpacing + 4.dp, top = centerY - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_dpad_right")
         )
 
@@ -259,6 +267,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 24.dp, bottom = 22.dp)
+                .then(itemAlpha)
                 .testTag("btn_l3")
         )
 
@@ -271,6 +280,7 @@ fun GFNControllerOverlay(
                 .align(Alignment.BottomStart)
                 .padding(start = 154.dp, bottom = 22.dp)
                 .size(144.dp)
+                .then(itemAlpha)
                 .testTag("left_analog_stick")
         )
 
@@ -288,6 +298,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = 24.dp, top = 22.dp)
+                .then(itemAlpha)
                 .testTag("btn_rt")
         )
 
@@ -301,6 +312,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = 120.dp, top = 22.dp)
+                .then(itemAlpha)
                 .testTag("btn_rb")
         )
 
@@ -319,6 +331,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = abxyCenterEnd, top = centerY - abxySpacing - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_y")
         )
 
@@ -332,6 +345,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = abxyCenterEnd, top = centerY + abxySpacing - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_a")
         )
 
@@ -345,6 +359,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = abxyCenterEnd + abxySpacing + 4.dp, top = centerY - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_x")
         )
 
@@ -358,6 +373,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = 24.dp, top = centerY - 27.dp)
+                .then(itemAlpha)
                 .testTag("btn_b")
         )
 
@@ -371,6 +387,7 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 24.dp, bottom = 22.dp)
+                .then(itemAlpha)
                 .testTag("btn_r3")
         )
 
@@ -383,6 +400,7 @@ fun GFNControllerOverlay(
                 .align(Alignment.BottomEnd)
                 .padding(end = 154.dp, bottom = 22.dp)
                 .size(144.dp)
+                .then(itemAlpha)
                 .testTag("right_analog_stick")
         )
     }

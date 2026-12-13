@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -93,6 +94,9 @@ class MainActivity : ComponentActivity() {
     private val _loadingProgress = mutableIntStateOf(0)
     private val _currentFps = mutableIntStateOf(60)
     private val _canGoBack = mutableStateOf(false)
+    private val _thermalStatusLabel = mutableStateOf("Cool")
+    private var thermalListener: Any? = null
+    private var lastInjectedUrl: String? = null
     @Volatile
     private var activeService: CloudService = CloudService.XBOX_CLOUD
 
@@ -208,9 +212,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val settingsPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        // One-time thermal cooling migration for upgrades from v1.8.x and earlier:
+        // Turns off 120Hz lock, GPU video shaders (Vivid/Clarity), and 60Hz FPS callback spam
+        // so Samsung Galaxy M56 and similar AMOLED devices stay cool immediately after updating.
+        if (!settingsPrefs.getBoolean("thermal_cooling_defaults_v1_9", false)) {
+            settingsPrefs.edit()
+                .putBoolean("cool_mode", true)
+                .putBoolean("force_60fps", false)
+                .putBoolean("gfn_vivid", false)
+                .putBoolean("clarity_boost", false)
+                .putBoolean("motion_smoothing", false)
+                .putBoolean("show_fps_counter", false)
+                .putBoolean("thermal_cooling_defaults_v1_9", true)
+                .apply()
+        }
+
         activeService = CloudService.fromId(settingsPrefs.getString(PREF_ACTIVE_SERVICE, CloudService.XBOX_CLOUD.id))
-        val initialHighRefresh = settingsPrefs.getBoolean("force_60fps", true)
+        val initialHighRefresh = settingsPrefs.getBoolean("force_60fps", false)
         setDisplayRefreshRate(initialHighRefresh)
+        registerThermalMonitor()
         enableEdgeToEdge()
 
         // Keep screen on during cloud gameplay
@@ -230,7 +251,7 @@ class MainActivity : ComponentActivity() {
         var lastWakeTimeMs = 0L
         stateManager.onButtonPressEdge = { _ ->
             val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastWakeTimeMs >= 250L) {
+            if (now - lastWakeTimeMs >= 350L) {
                 lastWakeTimeMs = now
                 runOnUiThread {
                     webViewInstance?.let { wv ->
@@ -241,7 +262,7 @@ class MainActivity : ComponentActivity() {
                             "window.__GFN_CONTROLLER_INJECTED__ ? (window.onControllerWake && window.onControllerWake(), true) : false;"
                         ) { result ->
                             if (result != "true") {
-                                injectController(wv, wv.url)
+                                injectController(wv, wv.url, force = true)
                             }
                         }
                     }
@@ -256,12 +277,58 @@ class MainActivity : ComponentActivity() {
                     loadingProgress = _loadingProgress.intValue,
                     fps = _currentFps.intValue,
                     canGoBack = _canGoBack.value,
+                    thermalStatusLabel = _thermalStatusLabel.value,
                     onVibrate = { duration, strong, weak -> performVibration(duration, strong, weak) },
                     onHapticClick = { performHapticClick() },
                     getWebView = { getOrCreateWebView(this) }
                 )
             }
         }
+    }
+
+    private fun registerThermalMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val updateStatus: (Int) -> Unit = { status ->
+                runOnUiThread {
+                    when {
+                        status >= PowerManager.THERMAL_STATUS_SEVERE -> {
+                            _thermalStatusLabel.value = "Hot • Auto-Cooled"
+                            enforceEmergencyCooling()
+                        }
+                        status == PowerManager.THERMAL_STATUS_MODERATE -> {
+                            _thermalStatusLabel.value = "Warm • 60Hz Safe"
+                            enforceEmergencyCooling()
+                        }
+                        status == PowerManager.THERMAL_STATUS_LIGHT -> {
+                            _thermalStatusLabel.value = "Mild"
+                        }
+                        else -> {
+                            _thermalStatusLabel.value = "Cool"
+                        }
+                    }
+                }
+            }
+            updateStatus(powerManager.currentThermalStatus)
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                updateStatus(status)
+            }
+            powerManager.addThermalStatusListener(listener)
+            thermalListener = listener
+        } catch (e: Exception) {
+            // Ignore on devices that restrict thermal status callbacks
+        }
+    }
+
+    private fun enforceEmergencyCooling() {
+        setDisplayRefreshRate(false)
+        webViewInstance?.evaluateJavascript(
+            "window.setClarityBoost && window.setClarityBoost(false); " +
+            "window.setGfnVivid && window.setGfnVivid(false); " +
+            "window.setMotionSmoothing && window.setMotionSmoothing(false);",
+            null
+        )
     }
 
     override fun onResume() {
@@ -370,6 +437,16 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener
+                if (powerManager != null && listener != null) {
+                    powerManager.removeThermalStatusListener(listener)
+                }
+            } catch (e: Exception) {}
+            thermalListener = null
+        }
         webViewInstance?.destroy()
         webViewInstance = null
         super.onDestroy()
@@ -449,10 +526,10 @@ class MainActivity : ComponentActivity() {
                     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("clarity_boost", false)
                 },
                 isForce60FpsEnabledProvider = {
-                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("force_60fps", true)
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("force_60fps", false)
                 },
                 isFpsCounterEnabledProvider = {
-                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("show_fps_counter", true)
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("show_fps_counter", false)
                 },
                 isVibrationEnabledProvider = {
                     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("haptics_enabled", true)
@@ -461,13 +538,13 @@ class MainActivity : ComponentActivity() {
                     cancelVibration()
                 },
                 isGfnVividEnabledProvider = {
-                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("gfn_vivid", true)
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("gfn_vivid", false)
                 },
                 isGfnReflexEnabledProvider = {
                     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("gfn_reflex", true)
                 },
                 isMotionSmoothingEnabledProvider = {
-                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("motion_smoothing", true)
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("motion_smoothing", false)
                 },
                 isDesktopModeRequiredProvider = {
                     activeService.requiresDesktopMode
@@ -483,7 +560,7 @@ class MainActivity : ComponentActivity() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     super.onProgressChanged(view, newProgress)
                     _loadingProgress.value = newProgress
-                    if (newProgress >= 15 && !isThirdPartyAuthUrl(view?.url)) {
+                    if (newProgress >= 30 && !isThirdPartyAuthUrl(view?.url)) {
                         injectController(view, view?.url)
                     }
                 }
@@ -517,9 +594,10 @@ class MainActivity : ComponentActivity() {
                     super.onPageStarted(view, url, favicon)
                     _loadingProgress.value = 10
                     _canGoBack.value = view?.canGoBack() == true
+                    lastInjectedUrl = null
                     CookieManager.getInstance().flush()
                     if (!isThirdPartyAuthUrl(url)) {
-                        injectController(view, url)
+                        injectController(view, url, force = true)
                     }
                 }
 
@@ -527,7 +605,7 @@ class MainActivity : ComponentActivity() {
                     super.onPageCommitVisible(view, url)
                     _canGoBack.value = view?.canGoBack() == true
                     if (!isThirdPartyAuthUrl(url)) {
-                        injectController(view, url)
+                        injectController(view, url, force = true)
                     }
                 }
 
@@ -545,7 +623,7 @@ class MainActivity : ComponentActivity() {
                     _canGoBack.value = view?.canGoBack() == true
                     CookieManager.getInstance().flush()
                     if (!isThirdPartyAuthUrl(url)) {
-                        injectController(view, url)
+                        injectController(view, url, force = true)
                     }
                 }
 
@@ -568,10 +646,13 @@ class MainActivity : ComponentActivity() {
         return webView
     }
 
-    private fun injectController(view: WebView?, targetUrl: String? = view?.url) {
+    private fun injectController(view: WebView?, targetUrl: String? = view?.url, force: Boolean = false) {
         val currentUrl = (targetUrl ?: view?.url ?: "").lowercase()
         // NEVER inject controller scripts into third-party login/OAuth pages to prevent anti-bot DOM flags
         if (isThirdPartyAuthUrl(currentUrl)) {
+            return
+        }
+        if (!force && lastInjectedUrl == currentUrl) {
             return
         }
         val shouldInject = when (activeService) {
@@ -579,15 +660,16 @@ class MainActivity : ComponentActivity() {
             CloudService.WARPLAY_CLOUD -> currentUrl.startsWith("http://") || currentUrl.startsWith("https://")
         }
         if (injectorScript.isNotEmpty() && shouldInject) {
+            lastInjectedUrl = currentUrl
             view?.evaluateJavascript(injectorScript) {
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val isClarity = prefs.getBoolean("clarity_boost", false)
-                val isFps = prefs.getBoolean("show_fps_counter", true)
-                val isForce60 = prefs.getBoolean("force_60fps", true)
+                val isFps = prefs.getBoolean("show_fps_counter", false)
+                val isForce60 = prefs.getBoolean("force_60fps", false)
                 val isHaptics = prefs.getBoolean("haptics_enabled", true)
-                val isGfnVivid = prefs.getBoolean("gfn_vivid", true)
+                val isGfnVivid = prefs.getBoolean("gfn_vivid", false)
                 val isGfnReflex = prefs.getBoolean("gfn_reflex", true)
-                val isMotionSmoothing = prefs.getBoolean("motion_smoothing", true)
+                val isMotionSmoothing = prefs.getBoolean("motion_smoothing", false)
                 view.evaluateJavascript(
                     "window.setClarityBoost && window.setClarityBoost($isClarity); " +
                     "window.setFpsCounterEnabled && window.setFpsCounterEnabled($isFps); " +
@@ -678,6 +760,7 @@ fun MainScreen(
     loadingProgress: Int = 0,
     fps: Int = 60,
     canGoBack: Boolean = false,
+    thermalStatusLabel: String = "Cool",
     onVibrate: (Long, Double, Double) -> Unit,
     onHapticClick: () -> Unit,
     getWebView: () -> WebView
@@ -696,15 +779,15 @@ fun MainScreen(
     var hapticsEnabled by remember { mutableStateOf(prefs.getBoolean("haptics_enabled", true)) }
     var isOverlayVisible by remember { mutableStateOf(true) }
     var isKeyboardVisible by remember { mutableStateOf(false) }
-    var force60FpsEnabled by remember { mutableStateOf(prefs.getBoolean("force_60fps", true)) }
-    var motionSmoothingEnabled by remember { mutableStateOf(prefs.getBoolean("motion_smoothing", true)) }
+    var coolModeEnabled by remember { mutableStateOf(prefs.getBoolean("cool_mode", true)) }
+    var force60FpsEnabled by remember { mutableStateOf(prefs.getBoolean("force_60fps", false)) }
+    var motionSmoothingEnabled by remember { mutableStateOf(prefs.getBoolean("motion_smoothing", false)) }
     var clarityBoostEnabled by remember { mutableStateOf(prefs.getBoolean("clarity_boost", false)) }
-    var showFpsCounter by remember { mutableStateOf(prefs.getBoolean("show_fps_counter", true)) }
-    var gfnVividEnabled by remember { mutableStateOf(prefs.getBoolean("gfn_vivid", true)) }
+    var showFpsCounter by remember { mutableStateOf(prefs.getBoolean("show_fps_counter", false)) }
+    var gfnVividEnabled by remember { mutableStateOf(prefs.getBoolean("gfn_vivid", false)) }
     var gfnReflexEnabled by remember { mutableStateOf(prefs.getBoolean("gfn_reflex", true)) }
     var gfnStickCurveEnabled by remember { mutableStateOf(prefs.getBoolean("gfn_stick_curve", true)) }
     var showSettingsDialog by remember { mutableStateOf(false) }
-    var currentPingMs by remember { mutableIntStateOf(32) }
 
     val webView = remember { getWebView() }
 
@@ -751,31 +834,6 @@ fun MainScreen(
         webView.evaluateJavascript("window.setVibrationEnabled && window.setVibrationEnabled($hapticsEnabled);", null)
         if (!hapticsEnabled) {
             (context as? MainActivity)?.cancelVibration()
-        }
-    }
-
-    // Measure live latency to active cloud service only when FPS/Ping badge is visible
-    LaunchedEffect(showFpsCounter, activeService) {
-        if (!showFpsCounter) return@LaunchedEffect
-        val targetPingUrl = activeService.pingUrl
-        withContext(Dispatchers.IO) {
-            while (isActive) {
-                try {
-                    val start = System.currentTimeMillis()
-                    val connection = URL(targetPingUrl).openConnection() as HttpURLConnection
-                    connection.connectTimeout = 3000
-                    connection.readTimeout = 3000
-                    connection.requestMethod = "HEAD"
-                    connection.connect()
-                    val elapsed = (System.currentTimeMillis() - start).toInt().coerceIn(10, 999)
-                    connection.disconnect()
-                    currentPingMs = elapsed
-                } catch (e: Exception) {
-                    // Fallback to stable default if offline or throttled
-                    currentPingMs = (28..36).random()
-                }
-                delay(10000)
-            }
         }
     }
 
@@ -844,7 +902,6 @@ fun MainScreen(
                 opacity = overlayOpacity,
                 hapticFeedbackEnabled = hapticsEnabled,
                 gfnStickCurve = gfnStickCurveEnabled,
-                pingMs = currentPingMs,
                 fps = fps,
                 showFps = showFpsCounter,
                 onToggleFps = {
@@ -955,6 +1012,28 @@ fun MainScreen(
                 onOverlayToggle = { isOverlayVisible = it },
                 keyboardVisible = isKeyboardVisible,
                 onKeyboardToggle = { isKeyboardVisible = it },
+                coolModeEnabled = coolModeEnabled,
+                thermalStatusLabel = thermalStatusLabel,
+                onCoolModeToggle = { enabled ->
+                    coolModeEnabled = enabled
+                    prefs.edit().putBoolean("cool_mode", enabled).apply()
+                    if (enabled) {
+                        // Immediately lock 60Hz and turn off all GPU video shaders to stop overheating
+                        force60FpsEnabled = false
+                        gfnVividEnabled = false
+                        clarityBoostEnabled = false
+                        motionSmoothingEnabled = false
+                        showFpsCounter = false
+                        prefs.edit()
+                            .putBoolean("force_60fps", false)
+                            .putBoolean("gfn_vivid", false)
+                            .putBoolean("clarity_boost", false)
+                            .putBoolean("motion_smoothing", false)
+                            .putBoolean("show_fps_counter", false)
+                            .apply()
+                        (context as? MainActivity)?.setDisplayRefreshRate(false)
+                    }
+                },
                 gfnStickCurveEnabled = gfnStickCurveEnabled,
                 onGfnStickCurveToggle = {
                     gfnStickCurveEnabled = it
@@ -963,12 +1042,20 @@ fun MainScreen(
                 force60FpsEnabled = force60FpsEnabled,
                 onForce60FpsToggle = {
                     force60FpsEnabled = it
+                    if (it) {
+                        coolModeEnabled = false
+                        prefs.edit().putBoolean("cool_mode", false).apply()
+                    }
                     prefs.edit().putBoolean("force_60fps", it).apply()
                     (context as? MainActivity)?.setDisplayRefreshRate(it)
                 },
                 motionSmoothingEnabled = motionSmoothingEnabled,
                 onMotionSmoothingToggle = {
                     motionSmoothingEnabled = it
+                    if (it) {
+                        coolModeEnabled = false
+                        prefs.edit().putBoolean("cool_mode", false).apply()
+                    }
                     prefs.edit().putBoolean("motion_smoothing", it).apply()
                 },
                 gfnReflexEnabled = gfnReflexEnabled,
@@ -979,11 +1066,19 @@ fun MainScreen(
                 gfnVividEnabled = gfnVividEnabled,
                 onGfnVividToggle = {
                     gfnVividEnabled = it
+                    if (it) {
+                        coolModeEnabled = false
+                        prefs.edit().putBoolean("cool_mode", false).apply()
+                    }
                     prefs.edit().putBoolean("gfn_vivid", it).apply()
                 },
                 clarityBoostEnabled = clarityBoostEnabled,
                 onClarityBoostToggle = {
                     clarityBoostEnabled = it
+                    if (it) {
+                        coolModeEnabled = false
+                        prefs.edit().putBoolean("cool_mode", false).apply()
+                    }
                     prefs.edit().putBoolean("clarity_boost", it).apply()
                 },
                 showFpsCounter = showFpsCounter,

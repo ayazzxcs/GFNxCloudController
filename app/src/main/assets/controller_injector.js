@@ -590,14 +590,27 @@
         }
     }
 
-    // Read latest state synchronously from AndroidBridge into rawButtons and rawAxes
-    function pollFromAndroid() {
+    // Read latest state synchronously from AndroidBridge into rawButtons and rawAxes.
+    // Throttled to 10ms (100Hz max) with string-equality cache to avoid redundant JNI IPC and JSON.parse CPU/heat spikes.
+    let lastBridgePollTime = 0;
+    let lastRawStateJson = ZERO_STATE_JSON;
+
+    function pollFromAndroid(force) {
+        const now = performance.now();
+        if (!force && (now - lastBridgePollTime) < 10) {
+            return;
+        }
+        lastBridgePollTime = now;
         if (window.AndroidBridge && typeof window.AndroidBridge.getGamepadState === 'function') {
             try {
                 const raw = window.AndroidBridge.getGamepadState();
                 if (!raw || raw === ZERO_STATE_JSON) {
-                    resetVirtualGamepadToZero();
-                } else {
+                    if (lastRawStateJson !== ZERO_STATE_JSON) {
+                        lastRawStateJson = ZERO_STATE_JSON;
+                        resetVirtualGamepadToZero();
+                    }
+                } else if (raw !== lastRawStateJson) {
+                    lastRawStateJson = raw;
                     const state = JSON.parse(raw);
                     updateRawStateFromArrays(
                         state.b || [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
@@ -610,8 +623,9 @@
 
     // Lightweight wake hook called on discrete button press edges
     window.onControllerWake = function() {
+        pollFromAndroid(true);
         const now = performance.now();
-        if (now - lastFocusCheckTime > 400) {
+        if (now - lastFocusCheckTime > 1200) {
             lastFocusCheckTime = now;
             ensureStreamActiveFocus();
         }
@@ -624,14 +638,14 @@
         if (buttons && buttons.length >= 17) {
             updateRawStateFromArrays(buttons, axes);
         } else {
-            pollFromAndroid();
+            pollFromAndroid(true);
         }
     };
 
-    // Override navigator.getGamepads to ALWAYS read live atomic state from AndroidBridge synchronously
+    // Override navigator.getGamepads to read live atomic state from AndroidBridge efficiently
     function virtualGetGamepads() {
         hasBeenPolledByGame = true;
-        pollFromAndroid();
+        pollFromAndroid(false);
         const snap = buildGamepadSnapshot(true);
         notifyPendingOngamepadconnected();
         return [snap, null, null, null];
@@ -802,10 +816,17 @@
             window.addEventListener('DOMContentLoaded', enforceDesktopViewport);
             window.addEventListener('load', enforceDesktopViewport);
             try {
-                const vpObserver = new MutationObserver(() => enforceDesktopViewport());
+                let vpThrottleTimer = null;
+                const vpObserver = new MutationObserver(() => {
+                    if (vpThrottleTimer) return;
+                    vpThrottleTimer = setTimeout(() => {
+                        vpThrottleTimer = null;
+                        enforceDesktopViewport();
+                    }, 300);
+                });
                 const obsTarget = document.head || document.documentElement;
                 if (obsTarget) {
-                    vpObserver.observe(obsTarget, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
+                    vpObserver.observe(obsTarget, { childList: true, attributes: true, attributeFilter: ['content'] });
                 }
             } catch (e) {}
 
@@ -915,12 +936,14 @@
 
             const forceHigh = (window.AndroidBridge && typeof window.AndroidBridge.isForce60FpsEnabled === 'function')
                 ? window.AndroidBridge.isForce60FpsEnabled()
-                : (window.__force60FpsEnabled !== undefined ? window.__force60FpsEnabled : true);
-            const targetFps = forceHigh ? 60 : 60;
+                : (window.__force60FpsEnabled !== undefined ? window.__force60FpsEnabled : false);
+            // Cool Balanced 60 FPS (default): 15 Mbps max / 10 Mbps start (keeps modem & video decoder cool)
+            // High Refresh / Ultra Bitrate boost (optional): 24 Mbps max / 16 Mbps start
+            const targetFps = 60;
             const maxFr = forceHigh ? 120 : 60;
-            const maxBitrate = forceHigh ? 35000 : 15000;
-            const startBitrate = forceHigh ? 24000 : 10000;
-            const minBitrate = forceHigh ? 16000 : 6000;
+            const maxBitrate = forceHigh ? 24000 : 15000;
+            const startBitrate = forceHigh ? 16000 : 10000;
+            const minBitrate = forceHigh ? 10000 : 6000;
 
             for (let i = 0; i < lines.length; i++) {
                 let line = lines[i];
@@ -1149,19 +1172,21 @@
         }
     }
 
-    // Periodic sweep ensuring newly established media tracks keep 0 jitter buffer delay
+    // Lightweight check only when peer connections exist (every 10s instead of 2s to reduce wakeups)
     setInterval(() => {
-        activePeerConnections.forEach(applyReflexToPeerConnection);
-    }, 2000);
+        if (activePeerConnections.size > 0) {
+            activePeerConnections.forEach(applyReflexToPeerConnection);
+        }
+    }, 10000);
 
-    // 3. Monitor Video Elements, optimize hardware compositing layer, and calculate real-time FPS
+    // 3. Monitor Video Elements, keep zero-copy Hardware Video Overlay active by default to prevent overheating
     window.__clarityBoostEnabled = (window.AndroidBridge && typeof window.AndroidBridge.isClarityBoostEnabled === 'function')
         ? window.AndroidBridge.isClarityBoostEnabled()
         : false;
 
     window.__gfnVividEnabled = (window.AndroidBridge && typeof window.AndroidBridge.isGfnVividEnabled === 'function')
         ? window.AndroidBridge.isGfnVividEnabled()
-        : true;
+        : false;
 
     window.__gfnReflexEnabled = (window.AndroidBridge && typeof window.AndroidBridge.isGfnReflexEnabled === 'function')
         ? window.AndroidBridge.isGfnReflexEnabled()
@@ -1201,7 +1226,7 @@
 
     window.__motionSmoothingEnabled = (window.AndroidBridge && typeof window.AndroidBridge.isMotionSmoothingEnabled === 'function')
         ? window.AndroidBridge.isMotionSmoothingEnabled()
-        : true;
+        : false;
 
     window.setMotionSmoothing = function(enabled) {
         window.__motionSmoothingEnabled = !!enabled;
@@ -1213,18 +1238,14 @@
     function applyVisualEnhancementsToVideo(v) {
         if (!v) return;
         const isClarity = !!window.__clarityBoostEnabled;
-        const isVivid = window.__gfnVividEnabled !== false;
-        const isSmoothing = window.__motionSmoothingEnabled !== false;
+        const isVivid = !!window.__gfnVividEnabled;
+        const isSmoothing = !!window.__motionSmoothingEnabled;
 
         const filters = [];
         if (isClarity) {
             filters.push('url(#gfn-clarity-filter)');
         }
         if (isVivid) {
-            // GeForce NOW Digital Vibrance Profile:
-            // Elevates flat 8-bit SDR stream with rich console/PC color saturation and deep dynamic contrast.
-            // When Clarity Boost (visual sharpening) is active, edge contrast is already naturally heightened;
-            // use a luminance-preserving profile to keep darks/shadows crystal clear and vibrant without shadow crushing.
             if (isClarity) {
                 filters.push('contrast(1.04) saturate(1.18) brightness(1.03)');
             } else {
@@ -1232,25 +1253,24 @@
             }
         }
 
+        // CRITICAL FOR THERMALS: When filters are OFF, completely clear CSS filter/transform/will-change
+        // so Android Chromium uses Zero-Copy Hardware Video Overlay instead of GPU fragment shaders every frame.
         if (filters.length > 0) {
             v.style.filter = filters.join(' ');
-            v.style.imageRendering = '-webkit-optimize-contrast';
         } else {
-            v.style.filter = 'none';
             v.style.removeProperty('filter');
             v.style.removeProperty('image-rendering');
         }
 
-        // Hardware compositing layer & sub-pixel motion pacing
         if (isSmoothing) {
             v.style.transform = 'translateZ(0)';
             v.style.backfaceVisibility = 'hidden';
-            v.style.willChange = 'transform, filter';
         } else {
             v.style.removeProperty('transform');
             v.style.removeProperty('backface-visibility');
-            v.style.removeProperty('willChange');
         }
+        // Never hold persistent GPU offscreen surfaces with will-change: filter
+        v.style.removeProperty('will-change');
     }
 
     window.setClarityBoost = function(enabled) {
@@ -1345,9 +1365,10 @@
                     notifyPendingOngamepadconnected();
                 });
 
-                // Calculate real decoded stream FPS only when FPS counter is wanted
+                // Calculate real decoded stream FPS only when FPS counter is explicitly enabled
                 let lastTime = performance.now();
                 let frames = 0;
+                let lastReportedFps = -1;
 
                 function countFps(now, metadata) {
                     if (!window.__fpsCounterEnabled) {
@@ -1356,12 +1377,14 @@
                     }
                     frames++;
                     const delta = now - lastTime;
-                    if (delta >= 1000) {
+                    if (delta >= 1500) {
                         const calculatedFps = Math.round((frames * 1000) / delta);
                         frames = 0;
                         lastTime = now;
                         window.__streamFps = calculatedFps;
-                        if (window.AndroidBridge && window.AndroidBridge.updateFps) {
+                        // Only bridge to Android UI when FPS actually changes (avoids unnecessary Compose recompositions)
+                        if (calculatedFps !== lastReportedFps && window.AndroidBridge && window.AndroidBridge.updateFps) {
+                            lastReportedFps = calculatedFps;
                             try {
                                 window.AndroidBridge.updateFps(calculatedFps);
                             } catch (e) {}
@@ -1386,9 +1409,6 @@
                 if (window.__fpsCounterEnabled) {
                     v.__startFpsCounter();
                 }
-            } else if (v.readyState >= 2 && !v.paused) {
-                ensureStreamActiveFocus();
-                notifyPendingOngamepadconnected();
             }
         });
 
@@ -1434,7 +1454,7 @@
         } catch (e) {}
     }
 
-    setInterval(monitorStreamVideo, 1200);
+    setInterval(monitorStreamVideo, 5000);
 
     // =========================================================================
     // VIRTUAL PC KEYBOARD ENGINE (Cloud Stream + Web Input Support)

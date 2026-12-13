@@ -33,7 +33,7 @@ class AndroidControllerBridge(
 
     @JavascriptInterface
     fun isGfnVividEnabled(): Boolean {
-        return isGfnVividEnabledProvider?.invoke() ?: true
+        return isGfnVividEnabledProvider?.invoke() ?: false
     }
 
     @JavascriptInterface
@@ -43,7 +43,7 @@ class AndroidControllerBridge(
 
     @JavascriptInterface
     fun isMotionSmoothingEnabled(): Boolean {
-        return isMotionSmoothingEnabledProvider?.invoke() ?: true
+        return isMotionSmoothingEnabledProvider?.invoke() ?: false
     }
 
     @JavascriptInterface
@@ -69,12 +69,12 @@ class AndroidControllerBridge(
 
     @JavascriptInterface
     fun isForce60FpsEnabled(): Boolean {
-        return isForce60FpsEnabledProvider?.invoke() ?: true
+        return isForce60FpsEnabledProvider?.invoke() ?: false
     }
 
     @JavascriptInterface
     fun isFpsCounterEnabled(): Boolean {
-        return isFpsCounterEnabledProvider?.invoke() ?: true
+        return isFpsCounterEnabledProvider?.invoke() ?: false
     }
 
     @JavascriptInterface
