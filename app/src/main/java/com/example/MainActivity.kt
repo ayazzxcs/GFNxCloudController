@@ -96,12 +96,15 @@ class MainActivity : ComponentActivity() {
     private val stateManager = ControllerStateManager()
     private var webViewInstance: WebView? = null
     private var injectorScript: String = ""
+    private var desktopSpoofScriptTemplate: String = ""
     private val _loadingProgress = mutableIntStateOf(0)
     private val _currentFps = mutableIntStateOf(60)
     private val _canGoBack = mutableStateOf(false)
     private val _thermalStatusLabel = mutableStateOf("Cool")
     private var thermalListener: Any? = null
     private var pcDocumentStartScript: ScriptHandler? = null
+    private var customFullscreenView: View? = null
+    private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var lastInjectedUrl: String? = null
     @Volatile
     private var activeService: CloudService = CloudService.XBOX_CLOUD
@@ -140,90 +143,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildDesktopDocumentStartScript(chromeMajor: String): String {
-        val ua = buildDesktopChromeUserAgent(chromeMajor)
-        val appVersion = ua.removePrefix("Mozilla/")
-        return """
-            (function() {
-                if (window.__PC_SPOOF_ACTIVE__) return;
-                window.__PC_SPOOF_ACTIVE__ = true;
-                try {
-                    var ua = "$ua";
-                    var appVer = "$appVersion";
-                    var major = "$chromeMajor";
-                    var brands = [
-                        { brand: 'Google Chrome', version: major },
-                        { brand: 'Chromium', version: major },
-                        { brand: 'Not_A Brand', version: '24' }
-                    ];
-                    var uaData = {
-                        brands: brands,
-                        mobile: false,
-                        platform: 'Windows',
-                        getHighEntropyValues: async function() {
-                            return {
-                                architecture: 'x86',
-                                bitness: '64',
-                                brands: brands,
-                                fullVersionList: brands.map(function(b) { return { brand: b.brand, version: b.version + '.0.0.0' }; }),
-                                mobile: false,
-                                model: '',
-                                platform: 'Windows',
-                                platformVersion: '15.0.0',
-                                uaFullVersion: major + '.0.0.0',
-                                wow64: false
-                            };
-                        },
-                        toJSON: function() {
-                            return { brands: brands, mobile: false, platform: 'Windows' };
-                        }
-                    };
-                    Object.defineProperty(navigator, 'userAgent', { get: function() { return ua; }, configurable: true });
-                    Object.defineProperty(navigator, 'appVersion', { get: function() { return appVer; }, configurable: true });
-                    Object.defineProperty(navigator, 'platform', { get: function() { return 'Win32'; }, configurable: true });
-                    Object.defineProperty(navigator, 'vendor', { get: function() { return 'Google Inc.'; }, configurable: true });
-                    Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; }, configurable: true });
-                    Object.defineProperty(navigator, 'webdriver', { get: function() { return false; }, configurable: true });
-                    try { Object.defineProperty(navigator, 'userAgentData', { get: function() { return uaData; }, configurable: true }); } catch(e) {}
-                    try { if (!window.chrome) Object.defineProperty(window, 'chrome', { value: { runtime: {} }, configurable: true }); } catch(e) {}
-                    try { delete window.ontouchstart; } catch(e) {}
-                    try {
-                        if (window.screen && (window.screen.width < 1280 || window.screen.height < 720)) {
-                            Object.defineProperty(window.screen, 'width', { get: function() { return 1920; }, configurable: true });
-                            Object.defineProperty(window.screen, 'height', { get: function() { return 1080; }, configurable: true });
-                            Object.defineProperty(window.screen, 'availWidth', { get: function() { return 1920; }, configurable: true });
-                            Object.defineProperty(window.screen, 'availHeight', { get: function() { return 1040; }, configurable: true });
-                        }
-                    } catch(e) {}
-                    try {
-                        var origMM = window.matchMedia ? window.matchMedia.bind(window) : null;
-                        if (origMM) {
-                            window.matchMedia = function(query) {
-                                var res = origMM(query);
-                                if (typeof query !== 'string') return res;
-                                var q = query.toLowerCase();
-                                var forced = null;
-                                if (q.indexOf('pointer: coarse') !== -1 || q.indexOf('any-pointer: coarse') !== -1 || q.indexOf('hover: none') !== -1 || q.indexOf('any-hover: none') !== -1) {
-                                    forced = false;
-                                } else if (q.indexOf('pointer: fine') !== -1 || q.indexOf('any-pointer: fine') !== -1 || q.indexOf('hover: hover') !== -1 || q.indexOf('any-hover: hover') !== -1) {
-                                    forced = true;
-                                }
-                                if (forced === null) return res;
-                                return {
-                                    matches: forced,
-                                    media: res.media || query,
-                                    onchange: null,
-                                    addListener: function() {},
-                                    removeListener: function() {},
-                                    addEventListener: function() {},
-                                    removeEventListener: function() {},
-                                    dispatchEvent: function() { return false; }
-                                };
-                            };
-                        }
-                    } catch(e) {}
-                } catch(e) {}
-            })();
-        """.trimIndent()
+        if (desktopSpoofScriptTemplate.isEmpty()) {
+            try {
+                desktopSpoofScriptTemplate = assets.open("desktop_pc_spoof.js").bufferedReader().use { it.readText() }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        return desktopSpoofScriptTemplate.replace("__CHROME_MAJOR__", chromeMajor)
     }
 
     private fun isThirdPartyAuthUrl(url: String?): Boolean {
@@ -321,21 +248,29 @@ class MainActivity : ComponentActivity() {
             // Safely fall back to JS-level spoofing if device WebView lacks UA metadata feature
         }
 
-        // Inject true document_start Windows PC spoofing before any page script executes on GFN / Warplay
+        // Strip Android WebView's X-Requested-With package header so GeForce NOW does not detect an embedded WebView
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(webView.settings, emptySet())
+            }
+        } catch (e: Exception) {
+            // Ignore on older WebView builds
+        }
+
+        // Inject true document_start Windows PC spoofing before any page script executes on GFN / Warplay.
+        // Using "*" guarantees registration across all Android WebView versions; desktop_pc_spoof.js whitelists hosts at line 1.
         try {
             pcDocumentStartScript?.remove()
             pcDocumentStartScript = null
             if (desktop && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                pcDocumentStartScript = WebViewCompat.addDocumentStartJavaScript(
-                    webView,
-                    buildDesktopDocumentStartScript(chromeMajor),
-                    setOf(
-                        "https://play.geforcenow.com",
-                        "https://*.geforcenow.com",
-                        "https://warplay.cloud",
-                        "https://*.warplay.cloud"
+                val script = buildDesktopDocumentStartScript(chromeMajor)
+                if (script.isNotEmpty()) {
+                    pcDocumentStartScript = WebViewCompat.addDocumentStartJavaScript(
+                        webView,
+                        script,
+                        setOf("*")
                     )
-                )
+                }
             }
         } catch (e: Exception) {
             // Safely fall back to onPageStarted / onPageCommitVisible injection
@@ -635,9 +570,27 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {}
             thermalListener = null
         }
+        try {
+            pcDocumentStartScript?.remove()
+            pcDocumentStartScript = null
+        } catch (e: Exception) {}
+        exitCustomFullscreenView()
         webViewInstance?.destroy()
         webViewInstance = null
         super.onDestroy()
+    }
+
+    private fun exitCustomFullscreenView() {
+        val fsView = customFullscreenView ?: return
+        try {
+            (window.decorView as? ViewGroup)?.removeView(fsView)
+        } catch (e: Exception) {}
+        customFullscreenView = null
+        try {
+            customFullscreenCallback?.onCustomViewHidden()
+        } catch (e: Exception) {}
+        customFullscreenCallback = null
+        hideSystemBars()
     }
 
     private fun hideSystemBars() {
@@ -693,10 +646,10 @@ class MainActivity : ComponentActivity() {
                 WebStorage.getInstance().deleteAllData()
                 prefs.edit().putBoolean("msa_stable_ua_reset_v1", true).apply()
             }
-            // One-time HTTP script cache clear (preserves cookies and Xbox login session)
-            if (!prefs.getBoolean("webview_cache_refresh_v1_5", false)) {
+            // One-time HTTP script cache clear (preserves cookies and login sessions)
+            if (!prefs.getBoolean("webview_cache_refresh_v2_1", false)) {
                 clearCache(true)
-                prefs.edit().putBoolean("webview_cache_refresh_v1_5", true).apply()
+                prefs.edit().putBoolean("webview_cache_refresh_v2_1", true).apply()
             }
 
             // Inject the AndroidControllerBridge to allow synchronous polling and live FPS telemetry from JS
@@ -746,6 +699,34 @@ class MainActivity : ComponentActivity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest?) {
                     request?.grant(request.resources)
+                }
+
+                // Native HTML5 Fullscreen support so Chromium WebView sets document.fullscreenEnabled = true
+                // (required for GeForce NOW streaming browser compatibility check!)
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view == null) {
+                        callback?.onCustomViewHidden()
+                        return
+                    }
+                    exitCustomFullscreenView()
+                    customFullscreenView = view
+                    customFullscreenCallback = callback
+                    try {
+                        (window.decorView as? ViewGroup)?.addView(
+                            view,
+                            ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                    hideSystemBars()
+                }
+
+                override fun onHideCustomView() {
+                    exitCustomFullscreenView()
                 }
 
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {

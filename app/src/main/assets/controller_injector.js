@@ -725,108 +725,112 @@
             Document.prototype.hasFocus = function() { return true; };
         }
 
-        // Spoof Windows Desktop platform to unlock 1080p 60fps desktop stream tier & Desktop Mode sites
-        const desktopUa = isDesktopMode
-            ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
-        Object.defineProperty(navigator, 'userAgent', { get: () => desktopUa, configurable: true });
-        Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true });
-        Object.defineProperty(navigator, 'appVersion', { get: () => desktopUa.replace(/^Mozilla\//, ''), configurable: true });
+        // Spoof Windows Desktop platform only if document_start desktop_pc_spoof.js has not already applied it
+        if (!window.__PC_SPOOF_ACTIVE__) {
+            const desktopUa = isDesktopMode
+                ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+            Object.defineProperty(navigator, 'userAgent', { get: () => desktopUa, configurable: true });
+            Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true });
+            Object.defineProperty(navigator, 'appVersion', { get: () => desktopUa.replace(/^Mozilla\//, ''), configurable: true });
 
-        const desktopBrands = isDesktopMode
-            ? [
-                { brand: 'Google Chrome', version: '131' },
-                { brand: 'Chromium', version: '131' },
-                { brand: 'Not_A Brand', version: '24' }
-              ]
-            : [
-                { brand: 'Microsoft Edge', version: '131' },
-                { brand: 'Chromium', version: '131' },
-                { brand: 'Not_A Brand', version: '24' }
-              ];
+            const desktopBrands = isDesktopMode
+                ? [
+                    { brand: 'Google Chrome', version: '131' },
+                    { brand: 'Chromium', version: '131' },
+                    { brand: 'Not_A Brand', version: '24' }
+                  ]
+                : [
+                    { brand: 'Microsoft Edge', version: '131' },
+                    { brand: 'Chromium', version: '131' },
+                    { brand: 'Not_A Brand', version: '24' }
+                  ];
 
-        const desktopUaData = {
-            brands: desktopBrands,
-            mobile: false,
-            platform: 'Windows',
-            getHighEntropyValues: async function() {
-                return {
-                    architecture: 'x86',
-                    bitness: '64',
-                    brands: desktopBrands,
-                    fullVersionList: desktopBrands.map(b => ({ brand: b.brand, version: b.version + '.0.0.0' })),
-                    mobile: false,
-                    model: '',
-                    platform: 'Windows',
-                    platformVersion: '15.0.0',
-                    uaFullVersion: '131.0.0.0'
-                };
-            },
-            toJSON: function() {
-                return { brands: desktopBrands, mobile: false, platform: 'Windows' };
-            }
-        };
-        try {
-            Object.defineProperty(navigator, 'userAgentData', { get: () => desktopUaData, configurable: true });
-        } catch (e) {
-            if (navigator.userAgentData) {
-                Object.defineProperty(navigator.userAgentData, 'platform', { get: () => 'Windows', configurable: true });
-                Object.defineProperty(navigator.userAgentData, 'mobile', { get: () => false, configurable: true });
+            const desktopUaData = {
+                brands: desktopBrands,
+                mobile: false,
+                platform: 'Windows',
+                getHighEntropyValues: async function() {
+                    return {
+                        architecture: 'x86',
+                        bitness: '64',
+                        brands: desktopBrands,
+                        fullVersionList: desktopBrands.map(b => ({ brand: b.brand, version: b.version + '.0.0.0' })),
+                        mobile: false,
+                        model: '',
+                        platform: 'Windows',
+                        platformVersion: '15.0.0',
+                        uaFullVersion: '131.0.0.0'
+                    };
+                },
+                toJSON: function() {
+                    return { brands: desktopBrands, mobile: false, platform: 'Windows' };
+                }
+            };
+            try {
+                Object.defineProperty(navigator, 'userAgentData', { get: () => desktopUaData, configurable: true });
+            } catch (e) {
+                if (navigator.userAgentData) {
+                    Object.defineProperty(navigator.userAgentData, 'platform', { get: () => 'Windows', configurable: true });
+                    Object.defineProperty(navigator.userAgentData, 'mobile', { get: () => false, configurable: true });
+                }
             }
         }
 
-        // Full Desktop Mode spoofing for desktop-only cloud platforms (e.g. warplay.cloud, play.geforcenow.com PC Mode)
+        // Full Desktop Mode viewport & Warplay fullscreen shim
         if (isDesktopMode) {
-            try {
-                Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
-                Object.defineProperty(navigator, 'vendor', { get: () => 'Google Inc.', configurable: true });
-                Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true });
-                if (!window.chrome) {
-                    Object.defineProperty(window, 'chrome', { value: { runtime: {} }, configurable: true });
-                }
-                if (isGfnHost) {
-                    try { delete window.ontouchstart; } catch (e) {}
-                }
-            } catch (e) {}
+            if (!window.__PC_SPOOF_ACTIVE__) {
+                try {
+                    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
+                    Object.defineProperty(navigator, 'vendor', { get: () => 'Google Inc.', configurable: true });
+                    Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true });
+                    if (!window.chrome) {
+                        Object.defineProperty(window, 'chrome', { value: { runtime: {} }, configurable: true });
+                    }
+                    if (isGfnHost) {
+                        try { delete window.ontouchstart; } catch (e) {}
+                    }
+                } catch (e) {}
 
-            // Spoof desktop screen resolution when phone reports a smaller logical screen
-            try {
-                if (window.screen && (window.screen.width < 1280 || window.screen.height < 720)) {
-                    Object.defineProperty(window.screen, 'width', { get: () => 1920, configurable: true });
-                    Object.defineProperty(window.screen, 'height', { get: () => 1080, configurable: true });
-                    Object.defineProperty(window.screen, 'availWidth', { get: () => 1920, configurable: true });
-                    Object.defineProperty(window.screen, 'availHeight', { get: () => 1040, configurable: true });
-                }
-            } catch (e) {}
+                // Spoof desktop screen resolution when phone reports a smaller logical screen
+                try {
+                    if (window.screen && (window.screen.width < 1280 || window.screen.height < 720)) {
+                        Object.defineProperty(window.screen, 'width', { get: () => 1920, configurable: true });
+                        Object.defineProperty(window.screen, 'height', { get: () => 1080, configurable: true });
+                        Object.defineProperty(window.screen, 'availWidth', { get: () => 1920, configurable: true });
+                        Object.defineProperty(window.screen, 'availHeight', { get: () => 1040, configurable: true });
+                    }
+                } catch (e) {}
 
-            // Spoof desktop fine pointer & hover media queries so desktop-only UI gates unlock
-            try {
-                const origMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
-                if (origMatchMedia) {
-                    window.matchMedia = function(query) {
-                        const res = origMatchMedia(query);
-                        if (typeof query !== 'string') return res;
-                        const q = query.toLowerCase();
-                        let forced = null;
-                        if (q.includes('pointer: coarse') || q.includes('any-pointer: coarse') || q.includes('hover: none') || q.includes('any-hover: none')) {
-                            forced = false;
-                        } else if (q.includes('pointer: fine') || q.includes('any-pointer: fine') || q.includes('hover: hover') || q.includes('any-hover: hover')) {
-                            forced = true;
-                        }
-                        if (forced === null) return res;
-                        return {
-                            matches: forced,
-                            media: res.media || query,
-                            onchange: null,
-                            addListener: function() {},
-                            removeListener: function() {},
-                            addEventListener: function() {},
-                            removeEventListener: function() {},
-                            dispatchEvent: function() { return false; }
+                // Spoof desktop fine pointer & hover media queries so desktop-only UI gates unlock
+                try {
+                    const origMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
+                    if (origMatchMedia) {
+                        window.matchMedia = function(query) {
+                            const res = origMatchMedia(query);
+                            if (typeof query !== 'string') return res;
+                            const q = query.toLowerCase();
+                            let forced = null;
+                            if (q.includes('pointer: coarse') || q.includes('any-pointer: coarse') || q.includes('hover: none') || q.includes('any-hover: none')) {
+                                forced = false;
+                            } else if (q.includes('pointer: fine') || q.includes('any-pointer: fine') || q.includes('hover: hover') || q.includes('any-hover: hover')) {
+                                forced = true;
+                            }
+                            if (forced === null) return res;
+                            return {
+                                matches: forced,
+                                media: res.media || query,
+                                onchange: null,
+                                addListener: function() {},
+                                removeListener: function() {},
+                                addEventListener: function() {},
+                                removeEventListener: function() {},
+                                dispatchEvent: function() { return false; }
+                            };
                         };
-                    };
-                }
-            } catch (e) {}
+                    }
+                } catch (e) {}
+            }
 
             // Force desktop 1280px layout viewport and prevent SPAs from reverting to device-width
             const DESKTOP_VIEWPORT_CONTENT = 'width=1280, minimum-scale=0.25, maximum-scale=3.0, user-scalable=yes';
@@ -865,66 +869,68 @@
                 }
             } catch (e) {}
 
-            // Clean CSS-based Fullscreen API shim so Warplay's fullscreen stream button expands
-            // edge-to-edge while keeping our Compose virtual controller overlay ALWAYS on top
-            try {
-                let simulatedFsEl = null;
-                let savedInlineStyle = '';
+            // Clean CSS-based Fullscreen API shim for Warplay so our Compose virtual controller stays on top.
+            // On GeForce NOW PC Mode (no controller overlay), let Chromium WebView's real native HTML5 Fullscreen work!
+            if (!isGfnHost) {
+                try {
+                    let simulatedFsEl = null;
+                    let savedInlineStyle = '';
 
-                function dispatchFsChange() {
-                    try { document.dispatchEvent(new Event('fullscreenchange')); } catch (e) {}
-                    try { document.dispatchEvent(new Event('webkitfullscreenchange')); } catch (e) {}
-                    try { window.dispatchEvent(new Event('resize')); } catch (e) {}
-                }
-
-                Object.defineProperty(document, 'fullscreenEnabled', { get: () => true, configurable: true });
-                Object.defineProperty(document, 'webkitFullscreenEnabled', { get: () => true, configurable: true });
-                Object.defineProperty(document, 'fullscreenElement', { get: () => simulatedFsEl, configurable: true });
-                Object.defineProperty(document, 'webkitFullscreenElement', { get: () => simulatedFsEl, configurable: true });
-
-                const shimRequestFullscreen = function() {
-                    try {
-                        if (simulatedFsEl && simulatedFsEl !== this) {
-                            simulatedFsEl.setAttribute('style', savedInlineStyle);
-                        }
-                        simulatedFsEl = this;
-                        savedInlineStyle = this.getAttribute('style') || '';
-                        this.style.position = 'fixed';
-                        this.style.top = '0';
-                        this.style.left = '0';
-                        this.style.width = '100vw';
-                        this.style.height = '100vh';
-                        this.style.maxWidth = '100vw';
-                        this.style.maxHeight = '100vh';
-                        this.style.zIndex = '2147483640';
-                        this.style.backgroundColor = '#000';
-                        dispatchFsChange();
-                    } catch (e) {}
-                    return Promise.resolve();
-                };
-
-                const shimExitFullscreen = function() {
-                    try {
-                        if (simulatedFsEl) {
-                            simulatedFsEl.setAttribute('style', savedInlineStyle);
-                            simulatedFsEl = null;
-                            savedInlineStyle = '';
-                            dispatchFsChange();
-                        }
-                    } catch (e) {}
-                    return Promise.resolve();
-                };
-
-                if (typeof Element !== 'undefined' && Element.prototype) {
-                    Element.prototype.requestFullscreen = shimRequestFullscreen;
-                    Element.prototype.webkitRequestFullscreen = shimRequestFullscreen;
-                    if (!Element.prototype.requestPointerLock) {
-                        Element.prototype.requestPointerLock = function() { return Promise.resolve(); };
+                    function dispatchFsChange() {
+                        try { document.dispatchEvent(new Event('fullscreenchange')); } catch (e) {}
+                        try { document.dispatchEvent(new Event('webkitfullscreenchange')); } catch (e) {}
+                        try { window.dispatchEvent(new Event('resize')); } catch (e) {}
                     }
-                }
-                document.exitFullscreen = shimExitFullscreen;
-                document.webkitExitFullscreen = shimExitFullscreen;
-            } catch (e) {}
+
+                    Object.defineProperty(document, 'fullscreenEnabled', { get: () => true, configurable: true });
+                    Object.defineProperty(document, 'webkitFullscreenEnabled', { get: () => true, configurable: true });
+                    Object.defineProperty(document, 'fullscreenElement', { get: () => simulatedFsEl, configurable: true });
+                    Object.defineProperty(document, 'webkitFullscreenElement', { get: () => simulatedFsEl, configurable: true });
+
+                    const shimRequestFullscreen = function() {
+                        try {
+                            if (simulatedFsEl && simulatedFsEl !== this) {
+                                simulatedFsEl.setAttribute('style', savedInlineStyle);
+                            }
+                            simulatedFsEl = this;
+                            savedInlineStyle = this.getAttribute('style') || '';
+                            this.style.position = 'fixed';
+                            this.style.top = '0';
+                            this.style.left = '0';
+                            this.style.width = '100vw';
+                            this.style.height = '100vh';
+                            this.style.maxWidth = '100vw';
+                            this.style.maxHeight = '100vh';
+                            this.style.zIndex = '2147483640';
+                            this.style.backgroundColor = '#000';
+                            dispatchFsChange();
+                        } catch (e) {}
+                        return Promise.resolve();
+                    };
+
+                    const shimExitFullscreen = function() {
+                        try {
+                            if (simulatedFsEl) {
+                                simulatedFsEl.setAttribute('style', savedInlineStyle);
+                                simulatedFsEl = null;
+                                savedInlineStyle = '';
+                                dispatchFsChange();
+                            }
+                        } catch (e) {}
+                        return Promise.resolve();
+                    };
+
+                    if (typeof Element !== 'undefined' && Element.prototype) {
+                        Element.prototype.requestFullscreen = shimRequestFullscreen;
+                        Element.prototype.webkitRequestFullscreen = shimRequestFullscreen;
+                        if (!Element.prototype.requestPointerLock) {
+                            Element.prototype.requestPointerLock = function() { return Promise.resolve(); };
+                        }
+                    }
+                    document.exitFullscreen = shimExitFullscreen;
+                    document.webkitExitFullscreen = shimExitFullscreen;
+                } catch (e) {}
+            }
         }
 
         // Spoof MediaCapabilities so cloud streams never downgrade to 30fps
