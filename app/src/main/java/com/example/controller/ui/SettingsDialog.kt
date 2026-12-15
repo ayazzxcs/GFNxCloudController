@@ -68,6 +68,9 @@ import com.example.controller.CloudService
 fun SettingsDialog(
     activeService: CloudService = CloudService.XBOX_CLOUD,
     onSelectService: (CloudService) -> Unit = {},
+    gfnPcProfile: String = "chromeos",
+    onSelectGfnPcProfile: (String) -> Unit = {},
+    pcSpoofDiagnostic: String = "",
     opacity: Float,
     onOpacityChange: (Float) -> Unit,
     hapticsEnabled: Boolean,
@@ -187,7 +190,11 @@ fun SettingsDialog(
                     Column {
                         Text(
                             text = if (isGfnPcMode) {
-                                "GeForce NOW PC Mode (Windows Chrome)"
+                                if (gfnPcProfile == "chromeos") {
+                                    "GeForce NOW PC Mode (ChromeOS Desktop)"
+                                } else {
+                                    "GeForce NOW PC Mode (Windows 11 Chrome)"
+                                }
                             } else {
                                 "Xbox 360 Controller (XInput Standard)"
                             },
@@ -255,7 +262,7 @@ fun SettingsDialog(
 
                 CloudPlatformCard(
                     title = "GeForce NOW (PC Mode)",
-                    subtitle = "Windows PC • Unlocks All Game Stores • No Controller",
+                    subtitle = "ChromeOS / Windows PC • All Game Stores • No Controller",
                     icon = Icons.Default.DesktopWindows,
                     accentColor = Color(0xFF76B900),
                     selected = activeService == CloudService.GEFORCE_NOW_PC,
@@ -267,6 +274,116 @@ fun SettingsDialog(
                         .fillMaxWidth()
                         .testTag("platform_gfn_pc_button")
                 )
+
+                if (isGfnPcMode) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF131D15),
+                        border = BorderStroke(1.dp, Color(0xFF76B900).copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "GeForce NOW PC Browser Identity",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "ChromeOS is recommended on Android because NVIDIA treats Chromebook Chrome as an official PC web client.",
+                                color = Color(0xFF9CA3AF),
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val isChromeOsSelected = gfnPcProfile == "chromeos"
+                                Surface(
+                                    onClick = {
+                                        onDismiss()
+                                        onSelectGfnPcProfile("chromeos")
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isChromeOsSelected) Color(0xFF76B900).copy(alpha = 0.25f) else Color(0xFF1F2937),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isChromeOsSelected) Color(0xFF76B900) else Color(0xFF374151)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("gfn_profile_chromeos_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "ChromeOS",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Recommended",
+                                            color = if (isChromeOsSelected) Color(0xFF9EF01A) else Color(0xFF9CA3AF),
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        onDismiss()
+                                        onSelectGfnPcProfile("windows")
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (!isChromeOsSelected) Color(0xFF76B900).copy(alpha = 0.25f) else Color(0xFF1F2937),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (!isChromeOsSelected) Color(0xFF76B900) else Color(0xFF374151)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("gfn_profile_windows_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "Windows 11 PC",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Desktop Chrome",
+                                            color = if (!isChromeOsSelected) Color(0xFF9EF01A) else Color(0xFF9CA3AF),
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+                            }
+                            if (pcSpoofDiagnostic.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = pcSpoofDiagnostic,
+                                    color = Color(0xFF86EFAC),
+                                    fontSize = 9.sp,
+                                    lineHeight = 13.sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xFF0B1220), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                        .testTag("gfn_pc_diagnostic_text")
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(14.dp))
 

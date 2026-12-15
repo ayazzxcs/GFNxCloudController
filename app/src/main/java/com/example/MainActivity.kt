@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     private var pcDocumentStartScript: ScriptHandler? = null
     private var customFullscreenView: View? = null
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private val _isInCustomFullscreen = mutableStateOf(false)
     private var lastInjectedUrl: String? = null
     @Volatile
     private var activeService: CloudService = CloudService.XBOX_CLOUD
@@ -112,6 +113,9 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val PREFS_NAME = "gfn_settings"
         const val PREF_ACTIVE_SERVICE = "active_service"
+        const val PREF_GFN_PC_PROFILE = "gfn_pc_profile"
+        const val GFN_PROFILE_CHROMEOS = "chromeos"
+        const val GFN_PROFILE_WINDOWS = "windows"
         const val XBOX_CLOUD_URL = "https://www.xbox.com/play"
         const val WARPLAY_CLOUD_URL = "https://warplay.cloud"
         const val GEFORCE_NOW_URL = "https://play.geforcenow.com"
@@ -138,11 +142,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun buildDesktopChromeUserAgent(chromeMajor: String): String {
-        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeMajor.0.0.0 Safari/537.36"
+    fun getGfnPcProfile(): String {
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_GFN_PC_PROFILE, GFN_PROFILE_CHROMEOS)
+            ?.takeIf { it == GFN_PROFILE_CHROMEOS || it == GFN_PROFILE_WINDOWS }
+            ?: GFN_PROFILE_CHROMEOS
     }
 
-    private fun buildDesktopDocumentStartScript(chromeMajor: String): String {
+    private fun buildDesktopChromeUserAgent(chromeMajor: String, profile: String): String {
+        return if (profile == GFN_PROFILE_CHROMEOS) {
+            "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeMajor.0.0.0 Safari/537.36"
+        } else {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeMajor.0.0.0 Safari/537.36"
+        }
+    }
+
+    private fun buildDesktopDocumentStartScript(chromeMajor: String, profile: String): String {
         if (desktopSpoofScriptTemplate.isEmpty()) {
             try {
                 desktopSpoofScriptTemplate = assets.open("desktop_pc_spoof.js").bufferedReader().use { it.readText() }
@@ -150,7 +165,9 @@ class MainActivity : ComponentActivity() {
                 e.printStackTrace()
             }
         }
-        return desktopSpoofScriptTemplate.replace("__CHROME_MAJOR__", chromeMajor)
+        return desktopSpoofScriptTemplate
+            .replace("__CHROME_MAJOR__", chromeMajor)
+            .replace("__PC_PROFILE__", profile)
     }
 
     private fun isThirdPartyAuthUrl(url: String?): Boolean {
@@ -192,7 +209,9 @@ class MainActivity : ComponentActivity() {
     fun applyServiceWebViewSettings(webView: WebView, service: CloudService) {
         val desktop = service.requiresDesktopMode
         val chromeMajor = detectChromiumMajorVersion(webView.context)
-        val desktopUa = buildDesktopChromeUserAgent(chromeMajor)
+        val profile = if (service == CloudService.GEFORCE_NOW_PC) getGfnPcProfile() else GFN_PROFILE_WINDOWS
+        val isChromeOs = profile == GFN_PROFILE_CHROMEOS
+        val desktopUa = buildDesktopChromeUserAgent(chromeMajor, profile)
 
         webView.settings.apply {
             userAgentString = if (desktop) desktopUa else CHROME_TABLET_USER_AGENT
@@ -203,14 +222,14 @@ class MainActivity : ComponentActivity() {
             displayZoomControls = false
         }
 
-        // Override native Chromium User-Agent Client Hints (Sec-CH-UA-Platform: "Windows", Sec-CH-UA-Mobile: ?0)
-        // so GeForce NOW & Warplay servers serve the full Windows PC store catalog (Steam, Epic, Xbox, etc.)
+        // Override native Chromium User-Agent Client Hints (Sec-CH-UA-Platform: "Chrome OS" or "Windows", Sec-CH-UA-Mobile: ?0)
+        // so GeForce NOW & Warplay servers recognize a supported desktop browser and unlock all PC stores
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
                 if (desktop) {
                     val metadata = UserAgentMetadata.Builder()
-                        .setPlatform("Windows")
-                        .setPlatformVersion("15.0.0")
+                        .setPlatform(if (isChromeOs) "Chrome OS" else "Windows")
+                        .setPlatformVersion(if (isChromeOs) "14541.0.0" else "15.0.0")
                         .setArchitecture("x86")
                         .setBitness(64)
                         .setMobile(false)
@@ -257,13 +276,13 @@ class MainActivity : ComponentActivity() {
             // Ignore on older WebView builds
         }
 
-        // Inject true document_start Windows PC spoofing before any page script executes on GFN / Warplay.
+        // Inject true document_start desktop spoofing before any page script executes on GFN / Warplay.
         // Using "*" guarantees registration across all Android WebView versions; desktop_pc_spoof.js whitelists hosts at line 1.
         try {
             pcDocumentStartScript?.remove()
             pcDocumentStartScript = null
             if (desktop && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                val script = buildDesktopDocumentStartScript(chromeMajor)
+                val script = buildDesktopDocumentStartScript(chromeMajor, profile)
                 if (script.isNotEmpty()) {
                     pcDocumentStartScript = WebViewCompat.addDocumentStartJavaScript(
                         webView,
@@ -273,7 +292,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (e: Exception) {
-            // Safely fall back to onPageStarted / onPageCommitVisible injection
+            // Safely fall back to onPageStarted injection
         }
     }
 
@@ -288,6 +307,20 @@ class MainActivity : ComponentActivity() {
             wv.stopLoading()
             applyServiceWebViewSettings(wv, service)
             wv.loadUrl(service.homeUrl)
+        }
+    }
+
+    fun switchGfnPcProfile(profile: String) {
+        val cleanProfile = if (profile == GFN_PROFILE_WINDOWS) GFN_PROFILE_WINDOWS else GFN_PROFILE_CHROMEOS
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_GFN_PC_PROFILE, cleanProfile)
+            .apply()
+        webViewInstance?.let { wv ->
+            wv.stopLoading()
+            wv.clearCache(true)
+            applyServiceWebViewSettings(wv, CloudService.GEFORCE_NOW_PC)
+            wv.loadUrl(GEFORCE_NOW_URL)
         }
     }
 
@@ -400,6 +433,8 @@ class MainActivity : ComponentActivity() {
                     loadingProgress = _loadingProgress.intValue,
                     fps = _currentFps.intValue,
                     canGoBack = _canGoBack.value,
+                    isInCustomFullscreen = _isInCustomFullscreen.value,
+                    onExitCustomFullscreen = { exitCustomFullscreenView() },
                     thermalStatusLabel = _thermalStatusLabel.value,
                     onVibrate = { duration, strong, weak -> performVibration(duration, strong, weak) },
                     onHapticClick = { performHapticClick() },
@@ -586,6 +621,7 @@ class MainActivity : ComponentActivity() {
             (window.decorView as? ViewGroup)?.removeView(fsView)
         } catch (e: Exception) {}
         customFullscreenView = null
+        _isInCustomFullscreen.value = false
         try {
             customFullscreenCallback?.onCustomViewHidden()
         } catch (e: Exception) {}
@@ -647,9 +683,9 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putBoolean("msa_stable_ua_reset_v1", true).apply()
             }
             // One-time HTTP script cache clear (preserves cookies and login sessions)
-            if (!prefs.getBoolean("webview_cache_refresh_v2_1", false)) {
+            if (!prefs.getBoolean("webview_cache_refresh_v2_2", false)) {
                 clearCache(true)
-                prefs.edit().putBoolean("webview_cache_refresh_v2_1", true).apply()
+                prefs.edit().putBoolean("webview_cache_refresh_v2_2", true).apply()
             }
 
             // Inject the AndroidControllerBridge to allow synchronous polling and live FPS telemetry from JS
@@ -698,7 +734,13 @@ class MainActivity : ComponentActivity() {
 
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest?) {
-                    request?.grant(request.resources)
+                    runOnUiThread {
+                        try {
+                            request?.grant(request.resources)
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                        }
+                    }
                 }
 
                 // Native HTML5 Fullscreen support so Chromium WebView sets document.fullscreenEnabled = true
@@ -711,6 +753,7 @@ class MainActivity : ComponentActivity() {
                     exitCustomFullscreenView()
                     customFullscreenView = view
                     customFullscreenCallback = callback
+                    _isInCustomFullscreen.value = true
                     try {
                         (window.decorView as? ViewGroup)?.addView(
                             view,
@@ -770,7 +813,16 @@ class MainActivity : ComponentActivity() {
                     lastInjectedUrl = null
                     CookieManager.getInstance().flush()
                     if (!isThirdPartyAuthUrl(url)) {
-                        injectController(view, url, force = true)
+                        // Fallback injection only if device WebView did not run document_start script
+                        if (activeService == CloudService.GEFORCE_NOW_PC && view != null) {
+                            val chromeMajor = detectChromiumMajorVersion(view.context)
+                            val script = buildDesktopDocumentStartScript(chromeMajor, getGfnPcProfile())
+                            if (script.isNotEmpty()) {
+                                view.evaluateJavascript("if (!window.__PC_SPOOF_ACTIVE__) { $script }", null)
+                            }
+                        } else {
+                            injectController(view, url, force = true)
+                        }
                     }
                 }
 
@@ -831,7 +883,9 @@ class MainActivity : ComponentActivity() {
         val shouldInject = when (activeService) {
             CloudService.XBOX_CLOUD -> currentUrl.contains("xbox.com")
             CloudService.WARPLAY_CLOUD -> currentUrl.startsWith("http://") || currentUrl.startsWith("https://")
-            CloudService.GEFORCE_NOW_PC -> currentUrl.contains("geforcenow.com")
+            // Keep GeForce NOW PC Mode 100% clean (no synthetic gamepad or RTCPeerConnection hook);
+            // desktop_pc_spoof.js runs cleanly at document_start and keyboard uses MainActivity fallback.
+            CloudService.GEFORCE_NOW_PC -> false
         }
         if (injectorScript.isNotEmpty() && shouldInject) {
             lastInjectedUrl = currentUrl
@@ -934,6 +988,8 @@ fun MainScreen(
     loadingProgress: Int = 0,
     fps: Int = 60,
     canGoBack: Boolean = false,
+    isInCustomFullscreen: Boolean = false,
+    onExitCustomFullscreen: () -> Unit = {},
     thermalStatusLabel: String = "Cool",
     onVibrate: (Long, Double, Double) -> Unit,
     onHapticClick: () -> Unit,
@@ -949,6 +1005,13 @@ fun MainScreen(
             )
         )
     }
+    var gfnPcProfile by remember {
+        mutableStateOf(
+            prefs.getString(MainActivity.PREF_GFN_PC_PROFILE, MainActivity.GFN_PROFILE_CHROMEOS)
+                ?: MainActivity.GFN_PROFILE_CHROMEOS
+        )
+    }
+    var pcSpoofDiagnostic by remember { mutableStateOf("") }
     var overlayOpacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.9f)) }
     var hapticsEnabled by remember { mutableStateOf(prefs.getBoolean("haptics_enabled", true)) }
     var isOverlayVisible by remember { mutableStateOf(!activeService.hideControllerByDefault) }
@@ -965,8 +1028,23 @@ fun MainScreen(
 
     val webView = remember { getWebView() }
 
-    BackHandler(enabled = showSettingsDialog || isKeyboardVisible || canGoBack) {
+    LaunchedEffect(showSettingsDialog, activeService) {
+        if (showSettingsDialog && activeService == CloudService.GEFORCE_NOW_PC) {
+            webView.evaluateJavascript(
+                "(function(){ return (typeof window.__getPcSpoofDiagnostics === 'function') ? window.__getPcSpoofDiagnostics() : ('Spoof inactive | UA=' + navigator.userAgent.slice(0, 60)); })()"
+            ) { raw ->
+                val cleaned = raw?.trim()?.removeSurrounding("\"")
+                    ?.replace("\\\"", "\"")
+                    ?.replace("\\\\", "\\")
+                    ?: ""
+                pcSpoofDiagnostic = cleaned
+            }
+        }
+    }
+
+    BackHandler(enabled = isInCustomFullscreen || showSettingsDialog || isKeyboardVisible || canGoBack) {
         when {
+            isInCustomFullscreen -> onExitCustomFullscreen()
             showSettingsDialog -> showSettingsDialog = false
             isKeyboardVisible -> isKeyboardVisible = false
             webView.canGoBack() -> webView.goBack()
@@ -1207,6 +1285,12 @@ fun MainScreen(
                     isOverlayVisible = !selected.hideControllerByDefault
                     (context as? MainActivity)?.switchCloudService(selected)
                 },
+                gfnPcProfile = gfnPcProfile,
+                onSelectGfnPcProfile = { selectedProfile ->
+                    gfnPcProfile = selectedProfile
+                    (context as? MainActivity)?.switchGfnPcProfile(selectedProfile)
+                },
+                pcSpoofDiagnostic = pcSpoofDiagnostic,
                 opacity = overlayOpacity,
                 onOpacityChange = {
                     overlayOpacity = it

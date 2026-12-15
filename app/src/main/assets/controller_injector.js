@@ -1121,6 +1121,12 @@
             return pc;
         };
         window.RTCPeerConnection.prototype = OrigPeerConnection.prototype;
+        try {
+            Object.setPrototypeOf(window.RTCPeerConnection, OrigPeerConnection);
+            if (typeof OrigPeerConnection.generateCertificate === 'function') {
+                window.RTCPeerConnection.generateCertificate = OrigPeerConnection.generateCertificate.bind(OrigPeerConnection);
+            }
+        } catch (e) {}
 
         const origCreateOffer = OrigPeerConnection.prototype.createOffer;
         OrigPeerConnection.prototype.createOffer = async function(...args) {
