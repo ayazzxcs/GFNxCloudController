@@ -5,9 +5,16 @@
     const currentHost = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : "";
     const isXboxHost = currentHost.includes("xbox.com");
     const isWarplayHost = currentHost.includes("warplay.cloud") || currentHost.includes("warplay.");
+    const isGfnHost = currentHost.includes("geforcenow.com");
     const isDesktopMode = !isXboxHost && (
         isWarplayHost ||
+        isGfnHost ||
         (window.AndroidBridge && typeof window.AndroidBridge.isDesktopModeRequired === 'function' && window.AndroidBridge.isDesktopModeRequired())
+    );
+    const isVirtualGamepadEnabled = !isGfnHost && (
+        !(window.AndroidBridge && typeof window.AndroidBridge.isVirtualGamepadEnabled === 'function')
+            ? true
+            : window.AndroidBridge.isVirtualGamepadEnabled()
     );
 
     if (
@@ -16,25 +23,33 @@
         currentHref.includes("account.live.com") ||
         currentHref.includes("account.microsoft.com") ||
         currentHref.includes("xboxlive.com") ||
+        currentHref.includes("login.nvidia.com") ||
+        currentHref.includes("accounts.nvidia.com") ||
+        currentHref.includes("id.nvidia.com") ||
+        currentHref.includes("auth.nvidia.com") ||
         currentHref.includes("accounts.google.com") ||
         currentHref.includes("steamcommunity.com") ||
+        currentHref.includes("store.steampowered.com") ||
+        currentHref.includes("epicgames.com") ||
+        currentHref.includes("ubisoft.com") ||
+        currentHref.includes("battle.net") ||
         currentHref.includes("discord.com/oauth2") ||
         currentHref.includes("appleid.apple.com") ||
         currentHref.includes("oauth") ||
-        (!isWarplayHost && (currentHref.includes("/auth") || currentHref.includes("signin")))
+        (!isWarplayHost && !isGfnHost && (currentHref.includes("/auth") || currentHref.includes("signin")))
     ) {
         return;
     }
 
     if (window.__GFN_CONTROLLER_INJECTED__) {
-        if (typeof window.onControllerWake === 'function') {
+        if (isVirtualGamepadEnabled && typeof window.onControllerWake === 'function') {
             window.onControllerWake();
         }
         return;
     }
     window.__GFN_CONTROLLER_INJECTED__ = true;
 
-    console.log("[GFNxCloud] Initializing virtual Xbox controller injector v1.7 (desktopMode=" + isDesktopMode + ")...");
+    console.log("[GFNxCloud] Initializing injector v2.0 (desktopMode=" + isDesktopMode + ", virtualGamepad=" + isVirtualGamepadEnabled + ")...");
 
     const rawButtons = new Float32Array(17);
     const rawAxes = new Float32Array(4);
@@ -154,20 +169,21 @@
         [0.0, 0.0, 0.0, 0.0],
         Array.from({ length: 17 }, () => createButtonSnapshot(0.0))
     );
-    window.__virtualGamepad = currentSnapshot;
-
-    try {
-        if (window.Gamepad && typeof Symbol !== 'undefined' && Symbol.hasInstance) {
-            const origHasInstance = Function.prototype[Symbol.hasInstance];
-            Object.defineProperty(window.Gamepad, Symbol.hasInstance, {
-                value: function(instance) {
-                    if (instance && (instance === currentSnapshot || instance.id === GAMEPAD_ID)) return true;
-                    return origHasInstance ? origHasInstance.call(this, instance) : false;
-                },
-                configurable: true
-            });
-        }
-    } catch (e) {}
+    if (isVirtualGamepadEnabled) {
+        window.__virtualGamepad = currentSnapshot;
+        try {
+            if (window.Gamepad && typeof Symbol !== 'undefined' && Symbol.hasInstance) {
+                const origHasInstance = Function.prototype[Symbol.hasInstance];
+                Object.defineProperty(window.Gamepad, Symbol.hasInstance, {
+                    value: function(instance) {
+                        if (instance && (instance === currentSnapshot || instance.id === GAMEPAD_ID)) return true;
+                        return origHasInstance ? origHasInstance.call(this, instance) : false;
+                    },
+                    configurable: true
+                });
+            }
+        } catch (e) {}
+    }
 
     // Build or reuse IMMUTABLE gamepad snapshot:
     // CRITICAL: A new Gamepad snapshot and incremented timestamp are ONLY created when
@@ -376,6 +392,7 @@
     }
 
     function notifyPendingOngamepadconnected() {
+        if (!isVirtualGamepadEnabled) return;
         try {
             const fn = window.ongamepadconnected;
             if (typeof fn === 'function') {
@@ -389,6 +406,7 @@
     }
 
     function dispatchGamepadConnected() {
+        if (!isVirtualGamepadEnabled) return;
         notifyPendingOngamepadconnected();
         if (!hasDispatchedInitialWindowEvent && !hasBeenPolledByGame) {
             hasDispatchedInitialWindowEvent = true;
@@ -401,8 +419,8 @@
 
     window.__dispatchGamepadConnected = dispatchGamepadConnected;
 
-    // Prevent window blur / visibilitychange from pausing xCloud's GamepadInputProcessor,
-    // and block phantom Android sensor devices from firing native gamepadconnected/gamepaddisconnected.
+    // Prevent window blur / visibilitychange from pausing stream input,
+    // and (only when virtual gamepad is active) block phantom Android sensor devices from firing native gamepad events.
     try {
         window.addEventListener('blur', function(e) {
             e.stopImmediatePropagation();
@@ -417,16 +435,18 @@
             e.stopPropagation();
         }, true);
 
-        window.addEventListener('gamepadconnected', function(e) {
-            if (e && e.gamepad && e.gamepad.id !== GAMEPAD_ID) {
+        if (isVirtualGamepadEnabled) {
+            window.addEventListener('gamepadconnected', function(e) {
+                if (e && e.gamepad && e.gamepad.id !== GAMEPAD_ID) {
+                    e.stopImmediatePropagation();
+                    e.stopPropagation();
+                }
+            }, true);
+            window.addEventListener('gamepaddisconnected', function(e) {
                 e.stopImmediatePropagation();
                 e.stopPropagation();
-            }
-        }, true);
-        window.addEventListener('gamepaddisconnected', function(e) {
-            e.stopImmediatePropagation();
-            e.stopPropagation();
-        }, true);
+            }, true);
+        }
 
         Object.defineProperty(window, 'onblur', {
             get: () => null,
@@ -441,18 +461,23 @@
     } catch (e) {}
 
     // Notify any pre-existing gamepadconnected listeners attached before script injection once
-    dispatchGamepadConnected();
+    if (isVirtualGamepadEnabled) {
+        dispatchGamepadConnected();
+    }
 
     const origWindowAddEventListener = window.addEventListener ? window.addEventListener.bind(window) : null;
     const origWindowRemoveEventListener = window.removeEventListener ? window.removeEventListener.bind(window) : null;
 
     if (origWindowAddEventListener) {
         window.addEventListener = function(type, listener, options) {
-            if (type === "blur" || type === "visibilitychange" || type === "webkitvisibilitychange" || type === "gamepaddisconnected") {
+            if (type === "blur" || type === "visibilitychange" || type === "webkitvisibilitychange") {
+                return;
+            }
+            if (isVirtualGamepadEnabled && type === "gamepaddisconnected") {
                 return;
             }
             const res = origWindowAddEventListener(type, listener, options);
-            if (type === "gamepadconnected" && listener) {
+            if (isVirtualGamepadEnabled && type === "gamepadconnected" && listener) {
                 if (!notifiedGamepadListeners || !notifiedGamepadListeners.has(listener)) {
                     if (notifiedGamepadListeners) {
                         try { notifiedGamepadListeners.add(listener); } catch (e) {}
@@ -475,7 +500,7 @@
 
     if (origWindowRemoveEventListener) {
         window.removeEventListener = function(type, listener, options) {
-            if (type === "gamepadconnected" && listener && notifiedGamepadListeners) {
+            if (isVirtualGamepadEnabled && type === "gamepadconnected" && listener && notifiedGamepadListeners) {
                 try { notifiedGamepadListeners.delete(listener); } catch (e) {}
             }
             return origWindowRemoveEventListener(type, listener, options);
@@ -642,7 +667,7 @@
         }
     };
 
-    // Override navigator.getGamepads to read live atomic state from AndroidBridge efficiently
+    // Override navigator.getGamepads ONLY when virtual gamepad is enabled (disabled in GeForce NOW PC Mode)
     function virtualGetGamepads() {
         hasBeenPolledByGame = true;
         pollFromAndroid(false);
@@ -651,36 +676,38 @@
         return [snap, null, null, null];
     }
 
-    try {
-        Object.defineProperty(navigator, 'getGamepads', {
-            value: virtualGetGamepads,
-            writable: true,
-            configurable: true,
-            enumerable: true
-        });
-    } catch(e) {
-        navigator.getGamepads = virtualGetGamepads;
+    if (isVirtualGamepadEnabled) {
+        try {
+            Object.defineProperty(navigator, 'getGamepads', {
+                value: virtualGetGamepads,
+                writable: true,
+                configurable: true,
+                enumerable: true
+            });
+        } catch(e) {
+            navigator.getGamepads = virtualGetGamepads;
+        }
+
+        try {
+            Object.defineProperty(Navigator.prototype, 'getGamepads', {
+                value: virtualGetGamepads,
+                writable: true,
+                configurable: true,
+                enumerable: true
+            });
+        } catch(e) {}
+
+        try {
+            Object.defineProperty(navigator, 'webkitGetGamepads', {
+                value: virtualGetGamepads,
+                writable: true,
+                configurable: true
+            });
+        } catch (e) {}
+
+        window.addEventListener('DOMContentLoaded', () => setTimeout(() => notifyPendingOngamepadconnected(), 300));
+        window.addEventListener('load', () => setTimeout(() => notifyPendingOngamepadconnected(), 600));
     }
-
-    try {
-        Object.defineProperty(Navigator.prototype, 'getGamepads', {
-            value: virtualGetGamepads,
-            writable: true,
-            configurable: true,
-            enumerable: true
-        });
-    } catch(e) {}
-
-    try {
-        Object.defineProperty(navigator, 'webkitGetGamepads', {
-            value: virtualGetGamepads,
-            writable: true,
-            configurable: true
-        });
-    } catch (e) {}
-
-    window.addEventListener('DOMContentLoaded', () => setTimeout(() => notifyPendingOngamepadconnected(), 300));
-    window.addEventListener('load', () => setTimeout(() => notifyPendingOngamepadconnected(), 600));
 
     // =========================================================================
     // XBOX CLOUD GAMING 60+ FPS & HIGH PERFORMANCE STREAM OPTIMIZER
@@ -748,10 +775,18 @@
             }
         }
 
-        // Full Desktop Mode spoofing for desktop-only cloud platforms (e.g. warplay.cloud)
+        // Full Desktop Mode spoofing for desktop-only cloud platforms (e.g. warplay.cloud, play.geforcenow.com PC Mode)
         if (isDesktopMode) {
             try {
                 Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
+                Object.defineProperty(navigator, 'vendor', { get: () => 'Google Inc.', configurable: true });
+                Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true });
+                if (!window.chrome) {
+                    Object.defineProperty(window, 'chrome', { value: { runtime: {} }, configurable: true });
+                }
+                if (isGfnHost) {
+                    try { delete window.ontouchstart; } catch (e) {}
+                }
             } catch (e) {}
 
             // Spoof desktop screen resolution when phone reports a smaller logical screen
@@ -1416,7 +1451,7 @@
     }
 
     function patchSameOriginIframes() {
-        if (!isDesktopMode) return;
+        if (!isDesktopMode || !isVirtualGamepadEnabled) return;
         try {
             const iframes = document.querySelectorAll('iframe');
             iframes.forEach(frame => {

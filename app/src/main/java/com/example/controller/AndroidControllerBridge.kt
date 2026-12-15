@@ -14,12 +14,13 @@ class AndroidControllerBridge(
     private val isGfnVividEnabledProvider: (() -> Boolean)? = null,
     private val isGfnReflexEnabledProvider: (() -> Boolean)? = null,
     private val isMotionSmoothingEnabledProvider: (() -> Boolean)? = null,
-    private val isDesktopModeRequiredProvider: (() -> Boolean)? = null
+    private val isDesktopModeRequiredProvider: (() -> Boolean)? = null,
+    private val isVirtualGamepadEnabledProvider: (() -> Boolean)? = null
 ) {
     constructor(
         stateManager: ControllerStateManager,
         onVibrateRequested: (durationMs: Long, strongMagnitude: Double, weakMagnitude: Double) -> Unit
-    ) : this(stateManager, onVibrateRequested, null, null, null, null, null, null, null, null, null, null)
+    ) : this(stateManager, onVibrateRequested, null, null, null, null, null, null, null, null, null, null, null)
 
     @JavascriptInterface
     fun getGamepadState(): String {
@@ -80,5 +81,10 @@ class AndroidControllerBridge(
     @JavascriptInterface
     fun isDesktopModeRequired(): Boolean {
         return isDesktopModeRequiredProvider?.invoke() ?: false
+    }
+
+    @JavascriptInterface
+    fun isVirtualGamepadEnabled(): Boolean {
+        return isVirtualGamepadEnabledProvider?.invoke() ?: true
     }
 }

@@ -27,7 +27,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,13 +45,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,15 +63,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ScriptHandler
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.controller.AndroidControllerBridge
 import com.example.controller.CloudService
 import com.example.controller.ControllerStateManager
@@ -77,14 +88,8 @@ import com.example.controller.ui.VirtualKeySpec
 import com.example.controller.ui.VirtualKeyboardOverlay
 import com.example.controller.ui.XboxLogoIcon
 import com.example.ui.theme.MyApplicationTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -96,6 +101,7 @@ class MainActivity : ComponentActivity() {
     private val _canGoBack = mutableStateOf(false)
     private val _thermalStatusLabel = mutableStateOf("Cool")
     private var thermalListener: Any? = null
+    private var pcDocumentStartScript: ScriptHandler? = null
     private var lastInjectedUrl: String? = null
     @Volatile
     private var activeService: CloudService = CloudService.XBOX_CLOUD
@@ -105,6 +111,7 @@ class MainActivity : ComponentActivity() {
         const val PREF_ACTIVE_SERVICE = "active_service"
         const val XBOX_CLOUD_URL = "https://www.xbox.com/play"
         const val WARPLAY_CLOUD_URL = "https://warplay.cloud"
+        const val GEFORCE_NOW_URL = "https://play.geforcenow.com"
 
         // Landscape/Tablet Android Chrome & Edge User Agent for Xbox Cloud Gaming.
         // 1. Matches native Android Linux runtime (no Arkose Labs anti-bot flag or platform mismatch).
@@ -114,29 +121,140 @@ class MainActivity : ComponentActivity() {
         const val CHROME_TABLET_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Safari/537.36 EdgA/131.0.2903.99"
 
-        // Pure Windows Desktop Chrome User Agent for Desktop-only cloud gaming sites (e.g. warplay.cloud).
+        // Fallback Windows Desktop Chrome User Agent for Desktop-only cloud gaming sites.
         const val DESKTOP_CHROME_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    }
+
+    private fun detectChromiumMajorVersion(context: Context): String {
+        return try {
+            val defaultUa = WebSettings.getDefaultUserAgent(context)
+            Regex("""Chrome/(\d+)""").find(defaultUa)?.groupValues?.getOrNull(1) ?: "131"
+        } catch (e: Exception) {
+            "131"
+        }
+    }
+
+    private fun buildDesktopChromeUserAgent(chromeMajor: String): String {
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeMajor.0.0.0 Safari/537.36"
+    }
+
+    private fun buildDesktopDocumentStartScript(chromeMajor: String): String {
+        val ua = buildDesktopChromeUserAgent(chromeMajor)
+        val appVersion = ua.removePrefix("Mozilla/")
+        return """
+            (function() {
+                if (window.__PC_SPOOF_ACTIVE__) return;
+                window.__PC_SPOOF_ACTIVE__ = true;
+                try {
+                    var ua = "$ua";
+                    var appVer = "$appVersion";
+                    var major = "$chromeMajor";
+                    var brands = [
+                        { brand: 'Google Chrome', version: major },
+                        { brand: 'Chromium', version: major },
+                        { brand: 'Not_A Brand', version: '24' }
+                    ];
+                    var uaData = {
+                        brands: brands,
+                        mobile: false,
+                        platform: 'Windows',
+                        getHighEntropyValues: async function() {
+                            return {
+                                architecture: 'x86',
+                                bitness: '64',
+                                brands: brands,
+                                fullVersionList: brands.map(function(b) { return { brand: b.brand, version: b.version + '.0.0.0' }; }),
+                                mobile: false,
+                                model: '',
+                                platform: 'Windows',
+                                platformVersion: '15.0.0',
+                                uaFullVersion: major + '.0.0.0',
+                                wow64: false
+                            };
+                        },
+                        toJSON: function() {
+                            return { brands: brands, mobile: false, platform: 'Windows' };
+                        }
+                    };
+                    Object.defineProperty(navigator, 'userAgent', { get: function() { return ua; }, configurable: true });
+                    Object.defineProperty(navigator, 'appVersion', { get: function() { return appVer; }, configurable: true });
+                    Object.defineProperty(navigator, 'platform', { get: function() { return 'Win32'; }, configurable: true });
+                    Object.defineProperty(navigator, 'vendor', { get: function() { return 'Google Inc.'; }, configurable: true });
+                    Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; }, configurable: true });
+                    Object.defineProperty(navigator, 'webdriver', { get: function() { return false; }, configurable: true });
+                    try { Object.defineProperty(navigator, 'userAgentData', { get: function() { return uaData; }, configurable: true }); } catch(e) {}
+                    try { if (!window.chrome) Object.defineProperty(window, 'chrome', { value: { runtime: {} }, configurable: true }); } catch(e) {}
+                    try { delete window.ontouchstart; } catch(e) {}
+                    try {
+                        if (window.screen && (window.screen.width < 1280 || window.screen.height < 720)) {
+                            Object.defineProperty(window.screen, 'width', { get: function() { return 1920; }, configurable: true });
+                            Object.defineProperty(window.screen, 'height', { get: function() { return 1080; }, configurable: true });
+                            Object.defineProperty(window.screen, 'availWidth', { get: function() { return 1920; }, configurable: true });
+                            Object.defineProperty(window.screen, 'availHeight', { get: function() { return 1040; }, configurable: true });
+                        }
+                    } catch(e) {}
+                    try {
+                        var origMM = window.matchMedia ? window.matchMedia.bind(window) : null;
+                        if (origMM) {
+                            window.matchMedia = function(query) {
+                                var res = origMM(query);
+                                if (typeof query !== 'string') return res;
+                                var q = query.toLowerCase();
+                                var forced = null;
+                                if (q.indexOf('pointer: coarse') !== -1 || q.indexOf('any-pointer: coarse') !== -1 || q.indexOf('hover: none') !== -1 || q.indexOf('any-hover: none') !== -1) {
+                                    forced = false;
+                                } else if (q.indexOf('pointer: fine') !== -1 || q.indexOf('any-pointer: fine') !== -1 || q.indexOf('hover: hover') !== -1 || q.indexOf('any-hover: hover') !== -1) {
+                                    forced = true;
+                                }
+                                if (forced === null) return res;
+                                return {
+                                    matches: forced,
+                                    media: res.media || query,
+                                    onchange: null,
+                                    addListener: function() {},
+                                    removeListener: function() {},
+                                    addEventListener: function() {},
+                                    removeEventListener: function() {},
+                                    dispatchEvent: function() { return false; }
+                                };
+                            };
+                        }
+                    } catch(e) {}
+                } catch(e) {}
+            })();
+        """.trimIndent()
     }
 
     private fun isThirdPartyAuthUrl(url: String?): Boolean {
         if (url == null) return false
         val lower = url.lowercase()
         val isWarplayHost = lower.contains("warplay.cloud") || lower.contains("warplay.")
+        val isGfnHost = lower.contains("play.geforcenow.com")
         return lower.contains("login.live.com") ||
                 lower.contains("login.microsoftonline.com") ||
                 lower.contains("account.live.com") ||
                 lower.contains("account.microsoft.com") ||
                 lower.contains("xboxlive.com") ||
+                lower.contains("login.nvidia.com") ||
+                lower.contains("accounts.nvidia.com") ||
+                lower.contains("id.nvidia.com") ||
+                lower.contains("auth.nvidia.com") ||
                 lower.contains("msauth") ||
                 lower.contains("msft") ||
                 lower.contains("accounts.google.com") ||
                 lower.contains("steamcommunity.com") ||
+                lower.contains("store.steampowered.com") ||
+                lower.contains("epicgames.com") ||
+                lower.contains("ubisoft.com") ||
+                lower.contains("battle.net") ||
+                lower.contains("ea.com") ||
+                lower.contains("gog.com") ||
                 lower.contains("discord.com/oauth2") ||
                 lower.contains("appleid.apple.com") ||
                 lower.contains("oauth") ||
                 lower.contains("live.com") ||
-                (!isWarplayHost && (
+                (!isWarplayHost && !isGfnHost && (
                     lower.contains("/auth") ||
                     lower.contains("auth.") ||
                     lower.contains("signin") ||
@@ -146,13 +264,81 @@ class MainActivity : ComponentActivity() {
 
     fun applyServiceWebViewSettings(webView: WebView, service: CloudService) {
         val desktop = service.requiresDesktopMode
+        val chromeMajor = detectChromiumMajorVersion(webView.context)
+        val desktopUa = buildDesktopChromeUserAgent(chromeMajor)
+
         webView.settings.apply {
-            userAgentString = if (desktop) DESKTOP_CHROME_USER_AGENT else CHROME_TABLET_USER_AGENT
+            userAgentString = if (desktop) desktopUa else CHROME_TABLET_USER_AGENT
             useWideViewPort = true
             loadWithOverviewMode = true
             setSupportZoom(desktop)
             builtInZoomControls = desktop
             displayZoomControls = false
+        }
+
+        // Override native Chromium User-Agent Client Hints (Sec-CH-UA-Platform: "Windows", Sec-CH-UA-Mobile: ?0)
+        // so GeForce NOW & Warplay servers serve the full Windows PC store catalog (Steam, Epic, Xbox, etc.)
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+                if (desktop) {
+                    val metadata = UserAgentMetadata.Builder()
+                        .setPlatform("Windows")
+                        .setPlatformVersion("15.0.0")
+                        .setArchitecture("x86")
+                        .setBitness(64)
+                        .setMobile(false)
+                        .setModel("")
+                        .setWow64(false)
+                        .setBrandVersionList(
+                            listOf(
+                                UserAgentMetadata.BrandVersion.Builder()
+                                    .setBrand("Google Chrome")
+                                    .setMajorVersion(chromeMajor)
+                                    .setFullVersion("$chromeMajor.0.0.0")
+                                    .build(),
+                                UserAgentMetadata.BrandVersion.Builder()
+                                    .setBrand("Chromium")
+                                    .setMajorVersion(chromeMajor)
+                                    .setFullVersion("$chromeMajor.0.0.0")
+                                    .build(),
+                                UserAgentMetadata.BrandVersion.Builder()
+                                    .setBrand("Not_A Brand")
+                                    .setMajorVersion("24")
+                                    .setFullVersion("24.0.0.0")
+                                    .build()
+                            )
+                        )
+                        .build()
+                    WebSettingsCompat.setUserAgentMetadata(webView.settings, metadata)
+                } else {
+                    WebSettingsCompat.setUserAgentMetadata(
+                        webView.settings,
+                        UserAgentMetadata.Builder().build()
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            // Safely fall back to JS-level spoofing if device WebView lacks UA metadata feature
+        }
+
+        // Inject true document_start Windows PC spoofing before any page script executes on GFN / Warplay
+        try {
+            pcDocumentStartScript?.remove()
+            pcDocumentStartScript = null
+            if (desktop && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                pcDocumentStartScript = WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    buildDesktopDocumentStartScript(chromeMajor),
+                    setOf(
+                        "https://play.geforcenow.com",
+                        "https://*.geforcenow.com",
+                        "https://warplay.cloud",
+                        "https://*.warplay.cloud"
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            // Safely fall back to onPageStarted / onPageCommitVisible injection
         }
     }
 
@@ -250,19 +436,21 @@ class MainActivity : ComponentActivity() {
         // Wake WebView focus on discrete button press edges without flooding IPC on stick drags
         var lastWakeTimeMs = 0L
         stateManager.onButtonPressEdge = { _ ->
-            val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastWakeTimeMs >= 350L) {
-                lastWakeTimeMs = now
-                runOnUiThread {
-                    webViewInstance?.let { wv ->
-                        if (!wv.hasFocus()) {
-                            wv.requestFocus()
-                        }
-                        wv.evaluateJavascript(
-                            "window.__GFN_CONTROLLER_INJECTED__ ? (window.onControllerWake && window.onControllerWake(), true) : false;"
-                        ) { result ->
-                            if (result != "true") {
-                                injectController(wv, wv.url, force = true)
+            if (activeService.injectVirtualGamepad) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastWakeTimeMs >= 350L) {
+                    lastWakeTimeMs = now
+                    runOnUiThread {
+                        webViewInstance?.let { wv ->
+                            if (!wv.hasFocus()) {
+                                wv.requestFocus()
+                            }
+                            wv.evaluateJavascript(
+                                "window.__GFN_CONTROLLER_INJECTED__ ? (window.onControllerWake && window.onControllerWake(), true) : false;"
+                            ) { result ->
+                                if (result != "true") {
+                                    injectController(wv, wv.url, force = true)
+                                }
                             }
                         }
                     }
@@ -548,6 +736,9 @@ class MainActivity : ComponentActivity() {
                 },
                 isDesktopModeRequiredProvider = {
                     activeService.requiresDesktopMode
+                },
+                isVirtualGamepadEnabledProvider = {
+                    activeService.injectVirtualGamepad
                 }
             )
             addJavascriptInterface(bridge, "AndroidBridge")
@@ -560,7 +751,8 @@ class MainActivity : ComponentActivity() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     super.onProgressChanged(view, newProgress)
                     _loadingProgress.value = newProgress
-                    if (newProgress >= 30 && !isThirdPartyAuthUrl(view?.url)) {
+                    val minProgress = if (activeService.requiresDesktopMode) 5 else 30
+                    if (newProgress >= minProgress && !isThirdPartyAuthUrl(view?.url)) {
                         injectController(view, view?.url)
                     }
                 }
@@ -658,6 +850,7 @@ class MainActivity : ComponentActivity() {
         val shouldInject = when (activeService) {
             CloudService.XBOX_CLOUD -> currentUrl.contains("xbox.com")
             CloudService.WARPLAY_CLOUD -> currentUrl.startsWith("http://") || currentUrl.startsWith("https://")
+            CloudService.GEFORCE_NOW_PC -> currentUrl.contains("geforcenow.com")
         }
         if (injectorScript.isNotEmpty() && shouldInject) {
             lastInjectedUrl = currentUrl
@@ -777,7 +970,7 @@ fun MainScreen(
     }
     var overlayOpacity by remember { mutableFloatStateOf(prefs.getFloat("overlay_opacity", 0.9f)) }
     var hapticsEnabled by remember { mutableStateOf(prefs.getBoolean("haptics_enabled", true)) }
-    var isOverlayVisible by remember { mutableStateOf(true) }
+    var isOverlayVisible by remember { mutableStateOf(!activeService.hideControllerByDefault) }
     var isKeyboardVisible by remember { mutableStateOf(false) }
     var coolModeEnabled by remember { mutableStateOf(prefs.getBoolean("cool_mode", true)) }
     var force60FpsEnabled by remember { mutableStateOf(prefs.getBoolean("force_60fps", false)) }
@@ -853,7 +1046,12 @@ fun MainScreen(
         // Loading overlay while web content initializes
         if (loadingProgress in 1..95) {
             val isWarplay = activeService == CloudService.WARPLAY_CLOUD
-            val accentColor = if (isWarplay) Color(0xFF0EA5E9) else Color(0xFF107C10)
+            val isGfnPc = activeService == CloudService.GEFORCE_NOW_PC
+            val accentColor = when (activeService) {
+                CloudService.WARPLAY_CLOUD -> Color(0xFF0EA5E9)
+                CloudService.GEFORCE_NOW_PC -> Color(0xFF76B900)
+                CloudService.XBOX_CLOUD -> Color(0xFF107C10)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -861,10 +1059,10 @@ fun MainScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (isWarplay) {
+                    if (isWarplay || isGfnPc) {
                         Icon(
                             imageVector = Icons.Default.DesktopWindows,
-                            contentDescription = "Warplay Cloud",
+                            contentDescription = activeService.displayName,
                             tint = accentColor,
                             modifier = Modifier.size(48.dp)
                         )
@@ -873,10 +1071,10 @@ fun MainScreen(
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = if (isWarplay) {
-                            "Connecting to Warplay Cloud (Desktop Mode)... $loadingProgress%"
-                        } else {
-                            "Connecting to Xbox Cloud Gaming... $loadingProgress%"
+                        text = when (activeService) {
+                            CloudService.WARPLAY_CLOUD -> "Connecting to Warplay Cloud (Desktop Mode)... $loadingProgress%"
+                            CloudService.GEFORCE_NOW_PC -> "Connecting to GeForce NOW (PC Mode)... $loadingProgress%"
+                            CloudService.XBOX_CLOUD -> "Connecting to Xbox Cloud Gaming... $loadingProgress%"
                         },
                         color = Color.White,
                         fontSize = 15.sp,
@@ -895,8 +1093,8 @@ fun MainScreen(
             }
         }
 
-        // Layer 2: GeForce NOW-style On-Screen Xbox Controller Overlay (On Top)
-        if (isOverlayVisible) {
+        // Layer 2: GeForce NOW-style On-Screen Xbox Controller Overlay (NEVER shown in GeForce NOW PC Mode)
+        if (isOverlayVisible && !activeService.hideControllerByDefault) {
             GFNControllerOverlay(
                 stateManager = stateManager,
                 opacity = overlayOpacity,
@@ -912,8 +1110,40 @@ fun MainScreen(
                 onOpenSettings = { showSettingsDialog = true },
                 modifier = Modifier.testTag("gfn_controller_overlay")
             )
+        } else if (activeService == CloudService.GEFORCE_NOW_PC) {
+            // Pure PC Mode: NO controller overlay and NO controller icon — only a tiny draggable Settings gear
+            var settingsOffsetX by remember { mutableFloatStateOf(0f) }
+            var settingsOffsetY by remember { mutableFloatStateOf(0f) }
+            Surface(
+                onClick = { showSettingsDialog = true },
+                shape = CircleShape,
+                color = Color(0xAA0B1220),
+                border = BorderStroke(1.dp, Color(0xCC76B900)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .offset { IntOffset(settingsOffsetX.roundToInt(), settingsOffsetY.roundToInt()) }
+                    .size(48.dp)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            settingsOffsetX += dragAmount.x
+                            settingsOffsetY += dragAmount.y
+                        }
+                    }
+                    .testTag("pc_mode_settings_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "PC Mode Settings",
+                        tint = Color(0xFF76B900),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
         } else {
-            // Floating Restore & Keyboard Buttons when controller overlay is hidden
+            // Floating Restore & Keyboard Buttons when controller overlay is manually hidden on xCloud/Warplay
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -959,10 +1189,10 @@ fun MainScreen(
 
         // Layer 2.5: Virtual PC Gaming Keyboard Overlay (Bottom Docked)
         if (isKeyboardVisible) {
-            val keyboardAccent = if (activeService == CloudService.WARPLAY_CLOUD) {
-                Color(0xFF0EA5E9)
-            } else {
-                Color(0xFF107C10)
+            val keyboardAccent = when (activeService) {
+                CloudService.WARPLAY_CLOUD -> Color(0xFF0EA5E9)
+                CloudService.GEFORCE_NOW_PC -> Color(0xFF76B900)
+                CloudService.XBOX_CLOUD -> Color(0xFF107C10)
             }
             VirtualKeyboardOverlay(
                 accentColor = keyboardAccent,
@@ -993,6 +1223,7 @@ fun MainScreen(
                 activeService = activeService,
                 onSelectService = { selected ->
                     activeService = selected
+                    isOverlayVisible = !selected.hideControllerByDefault
                     (context as? MainActivity)?.switchCloudService(selected)
                 },
                 opacity = overlayOpacity,
