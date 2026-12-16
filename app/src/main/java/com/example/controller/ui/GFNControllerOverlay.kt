@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -809,6 +810,12 @@ fun AnalogThumbStick(
     var releaseStartOffset by remember { mutableStateOf(Offset.Zero) }
     val springAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            currentOnStickMove(0f, 0f)
+        }
+    }
+
     LaunchedEffect(isDragging) {
         if (!isDragging) {
             springAnim.snapTo(releaseStartOffset)
@@ -822,6 +829,7 @@ fun AnalogThumbStick(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .systemGestureExclusion()
             .pointerInput(isLeftStick, gfnCurveEnabled) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

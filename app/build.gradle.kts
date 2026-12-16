@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.gfnxcloud.wvqzp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "2.5"
+    versionCode = 19
+    versionName = "2.7"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

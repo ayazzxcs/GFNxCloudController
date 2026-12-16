@@ -153,6 +153,9 @@
     const axesPoolA = [0.0, 0.0, 0.0, 0.0];
     const axesPoolB = [0.0, 0.0, 0.0, 0.0];
     let usePoolA = false;
+    let axisReleaseTailUntil = 0;
+    let lastAxisReleaseTailEmit = 0;
+    let lastActiveHoldEmit = 0;
 
     function createRawGamepadObject(ts, axesArr, buttonsArr) {
         const pad = {
@@ -346,12 +349,27 @@
         const ax2 = Math.abs(rawAxes[2]) > 0.01 ? Number(rawAxes[2]) : 0.0;
         const ax3 = Math.abs(rawAxes[3]) > 0.01 ? Number(rawAxes[3]) : 0.0;
 
-        if (
+        const axisDelta =
             Math.abs(ax0 - lastPolledAxes[0]) > 0.001 ||
             Math.abs(ax1 - lastPolledAxes[1]) > 0.001 ||
             Math.abs(ax2 - lastPolledAxes[2]) > 0.001 ||
-            Math.abs(ax3 - lastPolledAxes[3]) > 0.001
-        ) {
+            Math.abs(ax3 - lastPolledAxes[3]) > 0.001;
+
+        if (axisDelta) {
+            stateChanged = true;
+            // Whenever a stick returns to neutral (0,0) after deflection, keep emitting fresh
+            // neutral snapshots for 120ms so WebRTC DataChannels never drop the final stop-rotation packet.
+            const returnedLeftToZero = (ax0 === 0.0 && ax1 === 0.0) && (Math.abs(lastPolledAxes[0]) > 0.01 || Math.abs(lastPolledAxes[1]) > 0.01);
+            const returnedRightToZero = (ax2 === 0.0 && ax3 === 0.0) && (Math.abs(lastPolledAxes[2]) > 0.01 || Math.abs(lastPolledAxes[3]) > 0.01);
+            if (returnedLeftToZero || returnedRightToZero) {
+                axisReleaseTailUntil = now + 120;
+                lastAxisReleaseTailEmit = now;
+            }
+        } else if (now < axisReleaseTailUntil && (now - lastAxisReleaseTailEmit) >= 16) {
+            stateChanged = true;
+            lastAxisReleaseTailEmit = now;
+        } else if (isDesktopMode && (ax0 !== 0.0 || ax1 !== 0.0 || ax2 !== 0.0 || ax3 !== 0.0) && (now - lastActiveHoldEmit) >= 50) {
+            // Lightweight 20Hz keepalive ONLY while a stick is actively held deflected (0Hz when idle)
             stateChanged = true;
         }
 
@@ -360,6 +378,7 @@
             return currentSnapshot;
         }
 
+        lastActiveHoldEmit = now;
         usePoolA = !usePoolA;
         const buttonsSnap = usePoolA ? buttonPoolA : buttonPoolB;
         const axesSnap = usePoolA ? axesPoolA : axesPoolB;
@@ -1486,6 +1505,151 @@
         console.log("[GFNxCloud] Vibration set to:", window.__vibrationEnabled);
     };
 
+    function isNvidiaGreenColorString(val) {
+        if (!val || val === 'transparent' || val === 'rgba(0, 0, 0, 0)') return false;
+        const lower = String(val).toLowerCase();
+        if (lower.includes('#76b900') || lower.includes('#77b900') || lower.includes('118, 185, 0') || lower.includes('119, 185, 0')) {
+            return true;
+        }
+        const m = lower.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)/);
+        if (!m) return false;
+        const r = Number(m[1]);
+        const g = Number(m[2]);
+        const b = Number(m[3]);
+        const a = m[4] !== undefined ? Number(m[4]) : 1.0;
+        return a > 0.25 && r >= 70 && r <= 165 && g >= 135 && g <= 235 && b <= 75 && g > r * 1.2 && g > b * 2.2;
+    }
+
+    function ensureGfnCleanStreamCss() {
+        if (!isGfnHost) return;
+        try {
+            if (document.getElementById('gfn-clean-stream-css')) return;
+            const style = document.createElement('style');
+            style.id = 'gfn-clean-stream-css';
+            style.textContent =
+                '::-webkit-scrollbar{width:0!important;height:0!important;display:none!important;}' +
+                ':fullscreen,:-webkit-full-screen{background:#000!important;overflow:hidden!important;}';
+            (document.head || document.documentElement).appendChild(style);
+        } catch (e) {}
+    }
+
+    function sanitizeGfnStreamGreenArtifacts() {
+        if (!isGfnHost) return;
+        try {
+            ensureGfnCleanStreamCss();
+            const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+            const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+            const videos = document.querySelectorAll('video');
+            let activeVideo = null;
+            for (let i = 0; i < videos.length; i++) {
+                const v = videos[i];
+                if (!v.paused && !v.ended && v.videoWidth >= 640) {
+                    const vr = v.getBoundingClientRect();
+                    if (vr.width >= vw * 0.45 && vr.height >= vh * 0.45) {
+                        activeVideo = v;
+                        break;
+                    }
+                }
+            }
+            const fsEl = document.fullscreenElement || document.webkitFullscreenElement || null;
+            if (!activeVideo && !fsEl) return;
+
+            const root = fsEl || document.body || document.documentElement;
+            if (!root) return;
+
+            const queue = [root];
+            let visited = 0;
+            while (queue.length > 0 && visited < 600) {
+                const el = queue.pop();
+                visited++;
+                if (!el || el.nodeType !== 1) continue;
+
+                if (el.shadowRoot) {
+                    const sChildren = el.shadowRoot.children;
+                    for (let i = 0; i < sChildren.length; i++) {
+                        queue.push(sChildren[i]);
+                    }
+                }
+                const children = el.children;
+                if (children) {
+                    for (let i = 0; i < children.length; i++) {
+                        queue.push(children[i]);
+                    }
+                }
+
+                const tag = el.tagName ? el.tagName.toUpperCase() : '';
+                if (tag === 'HTML' || tag === 'BODY' || tag === 'VIDEO' || tag === 'CANVAS') continue;
+                if (activeVideo && el.contains(activeVideo)) continue;
+
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+
+                const isGreenBg =
+                    isNvidiaGreenColorString(cs.backgroundColor) ||
+                    isNvidiaGreenColorString(cs.backgroundImage) ||
+                    isNvidiaGreenColorString(cs.fill) ||
+                    isNvidiaGreenColorString(el.getAttribute && el.getAttribute('fill'));
+
+                if (!isGreenBg) continue;
+
+                const rect = el.getBoundingClientRect();
+                if (rect.width < 24 || rect.height < 24) continue;
+
+                const touchesEdge = rect.right >= vw - 14 || rect.left <= 14;
+                const emptyText = ((el.innerText || el.textContent || '').trim().length === 0);
+                const oversizedBlock = rect.width >= 90 && rect.height >= 90;
+
+                if (touchesEdge || emptyText || oversizedBlock) {
+                    window.__gfnHiddenArtifact = {
+                        tag: tag,
+                        id: el.id || '',
+                        cls: typeof el.className === 'string' ? el.className : '',
+                        w: Math.round(rect.width),
+                        h: Math.round(rect.height),
+                        x: Math.round(rect.left),
+                        y: Math.round(rect.top)
+                    };
+                    el.style.setProperty('display', 'none', 'important');
+                    el.style.setProperty('visibility', 'hidden', 'important');
+                    el.style.setProperty('opacity', '0', 'important');
+                    el.style.setProperty('pointer-events', 'none', 'important');
+                }
+            }
+        } catch (e) {}
+    }
+
+    let gfnFullscreenObserver = null;
+    let gfnArtifactThrottle = null;
+    function attachGfnFullscreenSanitizer() {
+        if (!isGfnHost) return;
+        sanitizeGfnStreamGreenArtifacts();
+        setTimeout(sanitizeGfnStreamGreenArtifacts, 150);
+        setTimeout(sanitizeGfnStreamGreenArtifacts, 600);
+        setTimeout(sanitizeGfnStreamGreenArtifacts, 1500);
+        try {
+            if (gfnFullscreenObserver) {
+                gfnFullscreenObserver.disconnect();
+                gfnFullscreenObserver = null;
+            }
+            const target = document.fullscreenElement || document.webkitFullscreenElement || document.body;
+            if (target && typeof MutationObserver !== 'undefined') {
+                gfnFullscreenObserver = new MutationObserver(() => {
+                    if (gfnArtifactThrottle) return;
+                    gfnArtifactThrottle = setTimeout(() => {
+                        gfnArtifactThrottle = null;
+                        sanitizeGfnStreamGreenArtifacts();
+                    }, 300);
+                });
+                gfnFullscreenObserver.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+            }
+        } catch (e) {}
+    }
+
+    if (isGfnHost) {
+        document.addEventListener('fullscreenchange', attachGfnFullscreenSanitizer);
+        document.addEventListener('webkitfullscreenchange', attachGfnFullscreenSanitizer);
+    }
+
     function monitorStreamVideo() {
         if (window.__clarityBoostEnabled) {
             injectClarityBoostFilter();
@@ -1504,15 +1668,20 @@
                 applyVisualEnhancementsToVideo(v);
                 ensureStreamActiveFocus();
                 notifyPendingOngamepadconnected();
+                if (isGfnHost) {
+                    attachGfnFullscreenSanitizer();
+                }
 
                 v.addEventListener('loadeddata', () => {
                     ensureStreamActiveFocus();
                     notifyPendingOngamepadconnected();
+                    if (isGfnHost) sanitizeGfnStreamGreenArtifacts();
                 });
 
                 v.addEventListener('playing', () => {
                     ensureStreamActiveFocus();
                     notifyPendingOngamepadconnected();
+                    if (isGfnHost) attachGfnFullscreenSanitizer();
                 });
 
                 // Calculate real decoded stream FPS only when FPS counter is explicitly enabled
@@ -1562,6 +1731,9 @@
             }
         });
 
+        if (isGfnHost) {
+            sanitizeGfnStreamGreenArtifacts();
+        }
         patchSameOriginIframes();
     }
 

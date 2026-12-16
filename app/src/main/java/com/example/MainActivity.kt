@@ -548,6 +548,16 @@ class MainActivity : ComponentActivity() {
         webViewInstance?.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            stateManager.resetAll()
+            releaseAllVirtualKeys()
+        } else {
+            hideSystemBars()
+        }
+    }
+
     fun dispatchVirtualKey(
         isDown: Boolean,
         key: String,
