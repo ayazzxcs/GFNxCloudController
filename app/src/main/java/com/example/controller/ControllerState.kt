@@ -1,5 +1,6 @@
 package com.example.controller
 
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 object GamepadConstants {
@@ -105,10 +106,13 @@ data class GamepadSnapshot(
 
 class ControllerStateManager {
     private val stateRef = AtomicReference(GamepadSnapshot())
+    private val versionCounter = AtomicInteger(0)
     var onStateChanged: ((GamepadSnapshot) -> Unit)? = null
     var onButtonPressEdge: ((Int) -> Unit)? = null
 
     fun getSnapshot(): GamepadSnapshot = stateRef.get()
+
+    fun getStateVersion(): Int = versionCounter.get()
 
     fun setButton(buttonIndex: Int, value: Float) {
         if (buttonIndex !in 0 until 17) return
@@ -121,6 +125,7 @@ class ControllerStateManager {
         newButtons[buttonIndex] = coerced
         val newSnapshot = current.copy(buttons = newButtons)
         stateRef.set(newSnapshot)
+        versionCounter.incrementAndGet()
         onStateChanged?.invoke(newSnapshot)
         if (prev <= 0.1f && coerced > 0.1f) {
             onButtonPressEdge?.invoke(buttonIndex)
@@ -146,6 +151,7 @@ class ControllerStateManager {
         newAxes[axisY] = clampedY
         val newSnapshot = current.copy(axes = newAxes)
         stateRef.set(newSnapshot)
+        versionCounter.incrementAndGet()
         onStateChanged?.invoke(newSnapshot)
     }
 
@@ -157,6 +163,7 @@ class ControllerStateManager {
         val zeroSnapshot = GamepadSnapshot()
         val prev = stateRef.getAndSet(zeroSnapshot)
         if (prev != zeroSnapshot) {
+            versionCounter.incrementAndGet()
             onStateChanged?.invoke(zeroSnapshot)
         }
     }

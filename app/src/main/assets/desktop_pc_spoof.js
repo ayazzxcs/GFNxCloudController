@@ -369,7 +369,7 @@
         }
     } catch (e) {}
 
-    // 7. Ensure MediaCapabilities reports H.264 / VP8 / VP9 / Opus decoding as supported & smooth
+    // 7. Prefer hardware-accelerated smooth codecs (H.264/VP9/HEVC) without forcing software AV1 fallback
     if (isGfnHost) {
         try {
             if (navigator.mediaCapabilities && typeof navigator.mediaCapabilities.decodingInfo === 'function') {
@@ -377,10 +377,24 @@
                 navigator.mediaCapabilities.decodingInfo = async function(config) {
                     try {
                         var res = await origDecodingInfo(config);
-                        if (res && res.supported) return res;
                         var vType = (config && config.video && config.video.contentType) ? String(config.video.contentType).toLowerCase() : '';
                         var aType = (config && config.audio && config.audio.contentType) ? String(config.audio.contentType).toLowerCase() : '';
-                        if (vType.indexOf('avc') !== -1 || vType.indexOf('h264') !== -1 || vType.indexOf('vp8') !== -1 || vType.indexOf('vp9') !== -1 || aType.indexOf('opus') !== -1) {
+                        var isHwFriendly = vType.indexOf('avc') !== -1 || vType.indexOf('h264') !== -1 ||
+                                           vType.indexOf('vp8') !== -1 || vType.indexOf('vp9') !== -1 ||
+                                           vType.indexOf('hev') !== -1 || vType.indexOf('hvc') !== -1 ||
+                                           aType.indexOf('opus') !== -1;
+                        if (res && res.supported) {
+                            if (isHwFriendly && (!res.smooth || !res.powerEfficient)) {
+                                return {
+                                    supported: true,
+                                    smooth: true,
+                                    powerEfficient: true,
+                                    keySystemAccess: res.keySystemAccess
+                                };
+                            }
+                            return res;
+                        }
+                        if (isHwFriendly) {
                             return { supported: true, smooth: true, powerEfficient: true };
                         }
                         return res;
@@ -574,20 +588,33 @@
                     try {
                         var urlStr = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
                         if (isNvidiaApiUrl(urlStr)) {
-                            var newInit = init ? Object.assign({}, init) : {};
-                            var headers = new Headers(newInit.headers || (input && input.headers) || undefined);
-                            if (headers.has('nv-device-os')) headers.set('nv-device-os', gfnDeviceOs);
-                            if (headers.has('nv-browser-type')) headers.set('nv-browser-type', 'CHROME');
-                            if (headers.has('nv-device-type')) headers.set('nv-device-type', 'DESKTOP');
-                            newInit.headers = headers;
-
-                            if (typeof newInit.body === 'string' && urlStr.toLowerCase().indexOf('graphql') !== -1) {
-                                newInit.body = rewriteGraphqlBody(newInit.body);
+                            var isGql = urlStr.toLowerCase().indexOf('graphql') !== -1;
+                            var rawHeaders = (init && init.headers) || (typeof input !== 'string' && input && input.headers) || null;
+                            var needsHeaderRewrite = false;
+                            if (rawHeaders) {
+                                if (typeof rawHeaders.has === 'function') {
+                                    needsHeaderRewrite = rawHeaders.has('nv-device-os') || rawHeaders.has('nv-browser-type') || rawHeaders.has('nv-device-type');
+                                } else {
+                                    needsHeaderRewrite = true;
+                                }
                             }
-                            if (typeof input === 'string') {
-                                return origFetch(input, newInit);
+                            if (needsHeaderRewrite || (isGql && init && typeof init.body === 'string')) {
+                                var newInit = init ? Object.assign({}, init) : {};
+                                if (needsHeaderRewrite) {
+                                    var headers = new Headers(rawHeaders);
+                                    if (headers.has('nv-device-os')) headers.set('nv-device-os', gfnDeviceOs);
+                                    if (headers.has('nv-browser-type')) headers.set('nv-browser-type', 'CHROME');
+                                    if (headers.has('nv-device-type')) headers.set('nv-device-type', 'DESKTOP');
+                                    newInit.headers = headers;
+                                }
+                                if (isGql && typeof newInit.body === 'string') {
+                                    newInit.body = rewriteGraphqlBody(newInit.body);
+                                }
+                                if (typeof input === 'string') {
+                                    return origFetch(input, newInit);
+                                }
+                                return origFetch(new Request(input, newInit));
                             }
-                            return origFetch(new Request(input, newInit));
                         }
                     } catch (e) {}
                     return origFetch(input, init);

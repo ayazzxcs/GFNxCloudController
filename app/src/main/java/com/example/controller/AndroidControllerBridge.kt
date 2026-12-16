@@ -23,6 +23,11 @@ class AndroidControllerBridge(
     ) : this(stateManager, onVibrateRequested, null, null, null, null, null, null, null, null, null, null, null)
 
     @JavascriptInterface
+    fun getStateVersion(): Int {
+        return stateManager.getStateVersion()
+    }
+
+    @JavascriptInterface
     fun getGamepadState(): String {
         return stateManager.getSnapshot().toJson()
     }

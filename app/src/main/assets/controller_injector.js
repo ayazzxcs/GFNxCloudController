@@ -145,6 +145,14 @@
     }
 
     const GAMEPAD_ID = "Xbox 360 Controller (XInput STANDARD GAMEPAD)";
+    const effButtons = new Float32Array(17);
+
+    // Pre-allocate static prototype-linked button & axis pools to eliminate GC churn during gameplay
+    const buttonPoolA = Array.from({ length: 17 }, () => createButtonSnapshot(0.0));
+    const buttonPoolB = Array.from({ length: 17 }, () => createButtonSnapshot(0.0));
+    const axesPoolA = [0.0, 0.0, 0.0, 0.0];
+    const axesPoolB = [0.0, 0.0, 0.0, 0.0];
+    let usePoolA = false;
 
     function createRawGamepadObject(ts, axesArr, buttonsArr) {
         const pad = {
@@ -166,8 +174,8 @@
 
     let currentSnapshot = createRawGamepadObject(
         lastTimestamp,
-        [0.0, 0.0, 0.0, 0.0],
-        Array.from({ length: 17 }, () => createButtonSnapshot(0.0))
+        axesPoolA,
+        buttonPoolA
     );
     if (isVirtualGamepadEnabled) {
         window.__virtualGamepad = currentSnapshot;
@@ -193,7 +201,6 @@
     function buildGamepadSnapshot(isFromGetGamepadsPoll) {
         const now = performance.now();
         let stateChanged = false;
-        const effButtons = new Float32Array(17);
 
         for (let i = 0; i < 17; i++) {
             const rawVal = Number(rawButtons[i]) || 0.0;
@@ -296,13 +303,15 @@
         }
 
         // Left Stick (axes[0], axes[1]):
-        // 0..45ms (and >= 2 polls): output latched deflection so a quick menu flick steps 1 item immediately
-        // 45..220ms: output 0.0 pause window so a menu flick never triggers RE Engine's 1-round turbo scroll
-        // >= 220ms: continuous live analog movement for 3D walking/running
+        // On GeForce NOW & Warplay (Desktop Mode): 0ms instantaneous continuous analog response.
+        // On Xbox Cloud: menu flick anti-turbo latch preserved.
         const rawMag = Math.hypot(rawAxes[0], rawAxes[1]);
         let ax0 = 0.0;
         let ax1 = 0.0;
-        if (leftStickPulseActive === 1) {
+        if (isDesktopMode) {
+            ax0 = rawMag > 0.01 ? Number(rawAxes[0]) : 0.0;
+            ax1 = rawMag > 0.01 ? Number(rawAxes[1]) : 0.0;
+        } else if (leftStickPulseActive === 1) {
             const stickElapsed = now - leftStickStartTime;
             if (stickElapsed < DPAD_PULSE_MS || (leftStickPolledCount < 2 && stickElapsed < 110)) {
                 ax0 = leftStickLatchedX;
@@ -343,24 +352,35 @@
             stateChanged = true;
         }
 
-        // Strict state-change snapshot reuse: never increment timestamp when state is unchanged
+        // Strict state-change snapshot reuse: never increment timestamp or allocate objects when state is unchanged
         if (!stateChanged && currentSnapshot) {
             return currentSnapshot;
         }
 
+        usePoolA = !usePoolA;
+        const buttonsSnap = usePoolA ? buttonPoolA : buttonPoolB;
+        const axesSnap = usePoolA ? axesPoolA : axesPoolB;
+
         const ts = nextMonotonicTimestamp();
-        const buttonsSnap = new Array(17);
         for (let i = 0; i < 17; i++) {
-            lastPolledButtons[i] = effButtons[i];
-            buttonsSnap[i] = createButtonSnapshot(effButtons[i]);
+            const val = effButtons[i];
+            lastPolledButtons[i] = val;
+            const b = buttonsSnap[i];
+            b.value = val;
+            b.pressed = val > 0.1;
+            b.touched = val > 0.0;
         }
 
         lastPolledAxes[0] = ax0;
         lastPolledAxes[1] = ax1;
         lastPolledAxes[2] = ax2;
         lastPolledAxes[3] = ax3;
+        axesSnap[0] = ax0;
+        axesSnap[1] = ax1;
+        axesSnap[2] = ax2;
+        axesSnap[3] = ax3;
 
-        const snapshot = createRawGamepadObject(ts, [ax0, ax1, ax2, ax3], buttonsSnap);
+        const snapshot = createRawGamepadObject(ts, axesSnap, buttonsSnap);
         currentSnapshot = snapshot;
         window.__virtualGamepad = snapshot;
 
@@ -615,35 +635,41 @@
         }
     }
 
-    // Read latest state synchronously from AndroidBridge into rawButtons and rawAxes.
-    // Throttled to 10ms (100Hz max) with string-equality cache to avoid redundant JNI IPC and JSON.parse CPU/heat spikes.
+    // Read latest state synchronously from AndroidBridge using zero-allocation primitive version check first.
+    // Polls at 250Hz (4ms) when active with zero JSON/String marshaling whenever stateVersion is unchanged.
     let lastBridgePollTime = 0;
     let lastRawStateJson = ZERO_STATE_JSON;
+    let lastBridgeVersion = -1;
 
     function pollFromAndroid(force) {
         const now = performance.now();
-        if (!force && (now - lastBridgePollTime) < 10) {
+        if (!force && (now - lastBridgePollTime) < 4) {
             return;
         }
         lastBridgePollTime = now;
-        if (window.AndroidBridge && typeof window.AndroidBridge.getGamepadState === 'function') {
-            try {
-                const raw = window.AndroidBridge.getGamepadState();
-                if (!raw || raw === ZERO_STATE_JSON) {
-                    if (lastRawStateJson !== ZERO_STATE_JSON) {
-                        lastRawStateJson = ZERO_STATE_JSON;
-                        resetVirtualGamepadToZero();
-                    }
-                } else if (raw !== lastRawStateJson) {
-                    lastRawStateJson = raw;
-                    const state = JSON.parse(raw);
-                    updateRawStateFromArrays(
-                        state.b || [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
-                        state.a || [0,0,0,0]
-                    );
+        const bridge = window.AndroidBridge;
+        if (!bridge || typeof bridge.getGamepadState !== 'function') return;
+        try {
+            if (!force && typeof bridge.getStateVersion === 'function') {
+                const ver = bridge.getStateVersion();
+                if (ver === lastBridgeVersion) return;
+                lastBridgeVersion = ver;
+            }
+            const raw = bridge.getGamepadState();
+            if (!raw || raw === ZERO_STATE_JSON) {
+                if (lastRawStateJson !== ZERO_STATE_JSON) {
+                    lastRawStateJson = ZERO_STATE_JSON;
+                    resetVirtualGamepadToZero();
                 }
-            } catch (e) {}
-        }
+            } else if (raw !== lastRawStateJson) {
+                lastRawStateJson = raw;
+                const state = JSON.parse(raw);
+                updateRawStateFromArrays(
+                    state.b || [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+                    state.a || [0,0,0,0]
+                );
+            }
+        } catch (e) {}
     }
 
     // Lightweight wake hook called on discrete button press edges
@@ -667,13 +693,14 @@
         }
     };
 
-    // Override navigator.getGamepads ONLY when virtual gamepad is enabled (disabled in GeForce NOW PC Mode)
+    // Override navigator.getGamepads ONLY when virtual gamepad is enabled
     function virtualGetGamepads() {
-        hasBeenPolledByGame = true;
+        if (!hasBeenPolledByGame) {
+            hasBeenPolledByGame = true;
+            notifyPendingOngamepadconnected();
+        }
         pollFromAndroid(false);
-        const snap = buildGamepadSnapshot(true);
-        notifyPendingOngamepadconnected();
-        return [snap, null, null, null];
+        return [buildGamepadSnapshot(true), null, null, null];
     }
 
     if (isVirtualGamepadEnabled) {
@@ -856,15 +883,15 @@
             window.addEventListener('load', enforceDesktopViewport);
             try {
                 let vpThrottleTimer = null;
-                const vpObserver = new MutationObserver(() => {
-                    if (vpThrottleTimer) return;
-                    vpThrottleTimer = setTimeout(() => {
-                        vpThrottleTimer = null;
-                        enforceDesktopViewport();
-                    }, 300);
-                });
-                const obsTarget = document.head || document.documentElement;
+                const obsTarget = document.head;
                 if (obsTarget) {
+                    const vpObserver = new MutationObserver(() => {
+                        if (vpThrottleTimer) return;
+                        vpThrottleTimer = setTimeout(() => {
+                            vpThrottleTimer = null;
+                            enforceDesktopViewport();
+                        }, 1000);
+                    });
                     vpObserver.observe(obsTarget, { childList: true, attributes: true, attributeFilter: ['content'] });
                 }
             } catch (e) {}
@@ -933,8 +960,8 @@
             }
         }
 
-        // Spoof MediaCapabilities so cloud streams never downgrade to 30fps
-        if (navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
+        // Spoof MediaCapabilities on Xbox Cloud so streams never downgrade to 30fps (GFN is handled in desktop_pc_spoof.js)
+        if (!isGfnHost && navigator.mediaCapabilities && navigator.mediaCapabilities.decodingInfo) {
             const origDecodingInfo = navigator.mediaCapabilities.decodingInfo.bind(navigator.mediaCapabilities);
             navigator.mediaCapabilities.decodingInfo = async function(config) {
                 try {
@@ -1094,8 +1121,22 @@
         } catch (e) {}
     }
 
-    // Keep GeForce NOW's RTCPeerConnection 100% native so GFN browser checks & streaming negotiation stay untouched
-    if (!isGfnHost && window.RTCPeerConnection) {
+    // On GeForce NOW, keep window.RTCPeerConnection constructor 100% native while passively setting 0ms jitter buffer on receivers
+    if (isGfnHost && window.RTCPeerConnection && window.RTCPeerConnection.prototype && !window.RTCPeerConnection.prototype.__gfnReflexProtoPatched) {
+        try {
+            const gfnProto = window.RTCPeerConnection.prototype;
+            gfnProto.__gfnReflexProtoPatched = true;
+            const origSetRemoteGfn = gfnProto.setRemoteDescription;
+            gfnProto.setRemoteDescription = function() {
+                try { activePeerConnections.add(this); } catch (e) {}
+                const res = origSetRemoteGfn.apply(this, arguments);
+                applyReflexToPeerConnection(this);
+                setTimeout(() => applyReflexToPeerConnection(this), 250);
+                setTimeout(() => applyReflexToPeerConnection(this), 1500);
+                return res;
+            };
+        } catch (e) {}
+    } else if (!isGfnHost && window.RTCPeerConnection) {
         const OrigPeerConnection = window.RTCPeerConnection;
 
         window.RTCPeerConnection = function(...args) {

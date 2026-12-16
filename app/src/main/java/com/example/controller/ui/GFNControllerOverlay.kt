@@ -37,12 +37,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -99,10 +101,17 @@ fun GFNControllerOverlay(
         }
     }
 
-    val itemAlpha = if (opacity >= 0.99f) Modifier else Modifier.alpha(opacity)
-
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (opacity < 0.99f) {
+                    Modifier.graphicsLayer {
+                        this.alpha = opacity
+                        this.compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }
+                } else Modifier
+            )
     ) {
         val screenHeight = maxHeight
         val centerY = screenHeight / 2
@@ -114,7 +123,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 22.dp)
-                .then(itemAlpha)
                 .testTag("top_center_controls"),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -151,8 +159,7 @@ fun GFNControllerOverlay(
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 18.dp, top = 14.dp)
-                .then(itemAlpha),
+                .padding(end = 18.dp, top = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (showFps) {
@@ -182,7 +189,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 24.dp, top = 22.dp)
-                .then(itemAlpha)
                 .testTag("btn_lt")
         )
 
@@ -196,7 +202,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 120.dp, top = 22.dp)
-                .then(itemAlpha)
                 .testTag("btn_lb")
         )
 
@@ -214,7 +219,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = dpadCenterX, top = centerY - dpadSpacing - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_dpad_up")
         )
 
@@ -227,7 +231,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = dpadCenterX, top = centerY + dpadSpacing - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_dpad_down")
         )
 
@@ -240,7 +243,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 24.dp, top = centerY - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_dpad_left")
         )
 
@@ -253,7 +255,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = dpadCenterX + dpadSpacing + 4.dp, top = centerY - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_dpad_right")
         )
 
@@ -267,7 +268,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 24.dp, bottom = 22.dp)
-                .then(itemAlpha)
                 .testTag("btn_l3")
         )
 
@@ -280,7 +280,6 @@ fun GFNControllerOverlay(
                 .align(Alignment.BottomStart)
                 .padding(start = 154.dp, bottom = 22.dp)
                 .size(144.dp)
-                .then(itemAlpha)
                 .testTag("left_analog_stick")
         )
 
@@ -298,7 +297,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = 24.dp, top = 22.dp)
-                .then(itemAlpha)
                 .testTag("btn_rt")
         )
 
@@ -312,7 +310,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = 120.dp, top = 22.dp)
-                .then(itemAlpha)
                 .testTag("btn_rb")
         )
 
@@ -331,7 +328,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = abxyCenterEnd, top = centerY - abxySpacing - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_y")
         )
 
@@ -345,7 +341,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = abxyCenterEnd, top = centerY + abxySpacing - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_a")
         )
 
@@ -359,7 +354,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = abxyCenterEnd + abxySpacing + 4.dp, top = centerY - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_x")
         )
 
@@ -373,7 +367,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(end = 24.dp, top = centerY - 27.dp)
-                .then(itemAlpha)
                 .testTag("btn_b")
         )
 
@@ -387,7 +380,6 @@ fun GFNControllerOverlay(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 24.dp, bottom = 22.dp)
-                .then(itemAlpha)
                 .testTag("btn_r3")
         )
 
@@ -400,7 +392,6 @@ fun GFNControllerOverlay(
                 .align(Alignment.BottomEnd)
                 .padding(end = 154.dp, bottom = 22.dp)
                 .size(144.dp)
-                .then(itemAlpha)
                 .testTag("right_analog_stick")
         )
     }
@@ -823,7 +814,7 @@ fun AnalogThumbStick(
     modifier: Modifier = Modifier
 ) {
     val currentOnStickMove by rememberUpdatedState(onStickMove)
-    var rawOffset by remember { mutableStateOf(Offset.Zero) }
+    val rawOffsetState = remember { mutableStateOf(Offset.Zero) }
     var isDragging by remember { mutableStateOf(false) }
     var releaseStartOffset by remember { mutableStateOf(Offset.Zero) }
     val springAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
@@ -833,14 +824,10 @@ fun AnalogThumbStick(
             springAnim.snapTo(releaseStartOffset)
             springAnim.animateTo(
                 targetValue = Offset.Zero,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 950f)
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 1200f)
             )
         }
     }
-
-    // While dragging, stick follows touch position instantly (0ms delay).
-    // On release, stick snaps back toward center with physical spring elasticity.
-    val knobOffset = if (isDragging) rawOffset else springAnim.value
 
     Box(
         contentAlignment = Alignment.Center,
@@ -865,37 +852,33 @@ fun AnalogThumbStick(
                             Offset(cos(angle) * clampedDistance, sin(angle) * clampedDistance)
                         } else Offset.Zero
 
-                        rawOffset = clampedOffset
+                        rawOffsetState.value = clampedOffset
                         releaseStartOffset = clampedOffset
 
                         val rawNorm = (clampedDistance / maxTravelRadius).coerceIn(0f, 1f)
                         val rawX: Float
                         val rawY: Float
+                        val deadZone = 0.05f
                         if (gfnCurveEnabled) {
-                            // GeForce NOW Reflex Stick Response Curve:
-                            // 1. Inner deadzone (0.18) prevents resting finger micro-jitter / menu auto-scroll
-                            // 2. Progressive non-linear acceleration (power 1.15) provides surgical precision
-                            //    for micro-aiming while accelerating smoothly to 100% velocity at full deflection
-                            val deadZone = 0.18f
                             val calibratedNorm = if (rawNorm > deadZone) {
                                 val scaled = (rawNorm - deadZone) / (1f - deadZone)
-                                scaled.pow(1.15f).coerceIn(0f, 1f)
+                                scaled.pow(1.12f).coerceIn(0f, 1f)
                             } else 0f
 
                             rawX = if (rawNorm > 0f) (cos(angle) * calibratedNorm).coerceIn(-1f, 1f) else 0f
                             rawY = if (rawNorm > 0f) (sin(angle) * calibratedNorm).coerceIn(-1f, 1f) else 0f
                         } else {
-                            val deadZone = 0.18f
                             if (rawNorm > deadZone) {
-                                rawX = (clampedOffset.x / maxTravelRadius).coerceIn(-1f, 1f)
-                                rawY = (clampedOffset.y / maxTravelRadius).coerceIn(-1f, 1f)
+                                val scaled = (rawNorm - deadZone) / (1f - deadZone)
+                                rawX = (cos(angle) * scaled).coerceIn(-1f, 1f)
+                                rawY = (sin(angle) * scaled).coerceIn(-1f, 1f)
                             } else {
                                 rawX = 0f
                                 rawY = 0f
                             }
                         }
-                        val normX = if (kotlin.math.abs(rawX) < 0.10f) 0f else ((rawX * 40f).roundToInt() / 40f).coerceIn(-1f, 1f)
-                        val normY = if (kotlin.math.abs(rawY) < 0.10f) 0f else ((rawY * 40f).roundToInt() / 40f).coerceIn(-1f, 1f)
+                        val normX = if (kotlin.math.abs(rawX) < 0.02f) 0f else ((rawX * 250f).roundToInt() / 250f).coerceIn(-1f, 1f)
+                        val normY = if (kotlin.math.abs(rawY) < 0.02f) 0f else ((rawY * 250f).roundToInt() / 250f).coerceIn(-1f, 1f)
                         currentOnStickMove(normX, normY)
                     }
 
@@ -913,7 +896,7 @@ fun AnalogThumbStick(
                         }
                     } finally {
                         isDragging = false
-                        rawOffset = Offset.Zero
+                        rawOffsetState.value = Offset.Zero
                         currentOnStickMove(0f, 0f)
                     }
                 }
@@ -942,12 +925,15 @@ fun AnalogThumbStick(
             )
         }
 
-        // Thumb Knob with tactile dot-matrix grip disc (exact match to screenshot)
+        // Thumb Knob with tactile dot-matrix grip disc — offset read inside layout lambda avoids recomposition!
         val knobSize = 60.dp
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .offset { IntOffset(knobOffset.x.roundToInt(), knobOffset.y.roundToInt()) }
+                .offset {
+                    val o = if (isDragging) rawOffsetState.value else springAnim.value
+                    IntOffset(o.x.roundToInt(), o.y.roundToInt())
+                }
                 .size(knobSize)
                 .clip(CircleShape)
                 .background(Color(0xFFCBD5E1), CircleShape)

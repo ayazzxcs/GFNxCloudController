@@ -107,6 +107,8 @@ class MainActivity : ComponentActivity() {
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var lastInjectedUrl: String? = null
     @Volatile
+    private var isInjectorConfirmedForPage: Boolean = false
+    @Volatile
     private var activeService: CloudService = CloudService.XBOX_CLOUD
 
     companion object {
@@ -220,6 +222,11 @@ class MainActivity : ComponentActivity() {
             builtInZoomControls = desktop
             displayZoomControls = false
         }
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.OFF_SCREEN_PRERASTER)) {
+                WebSettingsCompat.setOffscreenPreRaster(webView.settings, true)
+            }
+        } catch (e: Exception) {}
 
         // Override native Chromium User-Agent Client Hints (Sec-CH-UA-Platform: "Chrome OS" or "Windows", Sec-CH-UA-Mobile: ?0)
         // so GeForce NOW & Warplay servers recognize a supported desktop browser and unlock all PC stores
@@ -329,30 +336,52 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
                 val currentDisplay = display ?: displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
-                val modes = currentDisplay?.supportedModes ?: emptyArray()
+                val activeMode = currentDisplay?.mode
+                val allModes = currentDisplay?.supportedModes ?: emptyArray()
+                val sameResModes = if (activeMode != null) {
+                    allModes.filter {
+                        it.physicalWidth == activeMode.physicalWidth &&
+                            it.physicalHeight == activeMode.physicalHeight
+                    }.ifEmpty { allModes.toList() }
+                } else {
+                    allModes.toList()
+                }
                 if (highRefresh) {
-                    val maxMode = modes.maxByOrNull { it.refreshRate }
+                    val maxMode = sameResModes.maxByOrNull { it.refreshRate }
                     if (maxMode != null) {
                         params.preferredDisplayModeId = maxMode.modeId
                         params.preferredRefreshRate = maxMode.refreshRate
                     }
                 } else {
-                    val mode60 = modes.firstOrNull { it.refreshRate in 58f..62f }
+                    val mode60 = sameResModes
+                        .filter { it.refreshRate in 58f..62f }
+                        .minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }
                     params.preferredDisplayModeId = mode60?.modeId ?: 0
                     params.preferredRefreshRate = 60f
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 @Suppress("DEPRECATION")
                 val currentDisplay = windowManager.defaultDisplay
+                val activeMode = currentDisplay?.mode
                 @Suppress("DEPRECATION")
-                val modes = currentDisplay?.supportedModes ?: emptyArray()
+                val allModes = currentDisplay?.supportedModes ?: emptyArray()
+                val sameResModes = if (activeMode != null) {
+                    allModes.filter {
+                        it.physicalWidth == activeMode.physicalWidth &&
+                            it.physicalHeight == activeMode.physicalHeight
+                    }.ifEmpty { allModes.toList() }
+                } else {
+                    allModes.toList()
+                }
                 if (highRefresh) {
-                    val maxMode = modes.maxByOrNull { it.refreshRate }
+                    val maxMode = sameResModes.maxByOrNull { it.refreshRate }
                     if (maxMode != null) {
                         params.preferredDisplayModeId = maxMode.modeId
                     }
                 } else {
-                    val mode60 = modes.firstOrNull { it.refreshRate in 58f..62f }
+                    val mode60 = sameResModes
+                        .filter { it.refreshRate in 58f..62f }
+                        .minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }
                     params.preferredDisplayModeId = mode60?.modeId ?: 0
                 }
             }
@@ -387,8 +416,9 @@ class MainActivity : ComponentActivity() {
         registerThermalMonitor()
         enableEdgeToEdge()
 
-        // Keep screen on during cloud gameplay
+        // Keep screen on during cloud gameplay & optimize media stream volume routing
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
 
         // Hide system bars for immersive landscape gaming
         hideSystemBars()
@@ -400,10 +430,10 @@ class MainActivity : ComponentActivity() {
             e.printStackTrace()
         }
 
-        // Wake WebView focus on discrete button press edges without flooding IPC on stick drags
+        // Only verify injection via IPC if not yet confirmed for the current page (prevents main-thread stalls during gameplay)
         var lastWakeTimeMs = 0L
         stateManager.onButtonPressEdge = { _ ->
-            if (activeService.injectVirtualGamepad) {
+            if (activeService.injectVirtualGamepad && !isInjectorConfirmedForPage) {
                 val now = android.os.SystemClock.uptimeMillis()
                 if (now - lastWakeTimeMs >= 350L) {
                     lastWakeTimeMs = now
@@ -415,7 +445,9 @@ class MainActivity : ComponentActivity() {
                             wv.evaluateJavascript(
                                 "window.__GFN_CONTROLLER_INJECTED__ ? (window.onControllerWake && window.onControllerWake(), true) : false;"
                             ) { result ->
-                                if (result != "true") {
+                                if (result == "true") {
+                                    isInjectorConfirmedForPage = true
+                                } else {
                                     injectController(wv, wv.url, force = true)
                                 }
                             }
@@ -644,6 +676,10 @@ class MainActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(android.graphics.Color.BLACK)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
             isFocusable = true
             isFocusableInTouchMode = true
             requestFocus()
@@ -797,6 +833,7 @@ class MainActivity : ComponentActivity() {
                     _loadingProgress.value = 10
                     _canGoBack.value = view?.canGoBack() == true
                     lastInjectedUrl = null
+                    isInjectorConfirmedForPage = false
                     CookieManager.getInstance().flush()
                     if (!isThirdPartyAuthUrl(url)) {
                         // Fallback injection only if device WebView did not run document_start script
@@ -873,6 +910,7 @@ class MainActivity : ComponentActivity() {
         if (injectorScript.isNotEmpty() && shouldInject) {
             lastInjectedUrl = currentUrl
             view?.evaluateJavascript(injectorScript) {
+                isInjectorConfirmedForPage = true
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val isClarity = prefs.getBoolean("clarity_boost", false)
                 val isFps = prefs.getBoolean("show_fps_counter", false)
@@ -1098,15 +1136,17 @@ fun MainScreen(
                     }
                 },
                 update = { container ->
-                    container.removeAllViews()
-                    (customFullscreenView.parent as? ViewGroup)?.removeView(customFullscreenView)
-                    container.addView(
-                        customFullscreenView,
-                        ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
+                    if (container.childCount != 1 || container.getChildAt(0) !== customFullscreenView) {
+                        container.removeAllViews()
+                        (customFullscreenView.parent as? ViewGroup)?.removeView(customFullscreenView)
+                        container.addView(
+                            customFullscreenView,
+                            ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                         )
-                    )
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
