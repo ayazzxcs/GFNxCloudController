@@ -204,7 +204,7 @@ fun SettingsDialog(
                         )
                         Text(
                             text = when (activeService) {
-                                CloudService.GEFORCE_NOW_PC -> "All PC stores unlocked (Steam, Epic, Xbox) • No controller overlay"
+                                CloudService.GEFORCE_NOW_PC -> "All PC stores unlocked • Virtual Controller & PC Keyboard active"
                                 CloudService.WARPLAY_CLOUD -> "Desktop Mode + Synthetic Gamepad API active"
                                 CloudService.XBOX_CLOUD -> "Synthetic Gamepad API active in WebView"
                             },
@@ -262,7 +262,7 @@ fun SettingsDialog(
 
                 CloudPlatformCard(
                     title = "GeForce NOW (PC Mode)",
-                    subtitle = "ChromeOS / Windows PC • All Game Stores • No Controller",
+                    subtitle = "ChromeOS / Windows PC • All Stores • Controller & Keyboard",
                     icon = Icons.Default.DesktopWindows,
                     accentColor = Color(0xFF76B900),
                     selected = activeService == CloudService.GEFORCE_NOW_PC,
@@ -453,94 +453,92 @@ fun SettingsDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                if (!isGfnPcMode) {
-                    // Opacity Slider
-                    Text(
-                        text = "Overlay Opacity: ${(opacity * 100).toInt()}%",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Slider(
-                        value = opacity,
-                        onValueChange = onOpacityChange,
-                        valueRange = 0.2f..1.0f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFF107C10),
-                            activeTrackColor = Color(0xFF107C10),
-                            inactiveTrackColor = Color(0xFF374151)
+                // Opacity Slider
+                Text(
+                    text = "Overlay Opacity: ${(opacity * 100).toInt()}%",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Slider(
+                    value = opacity,
+                    onValueChange = onOpacityChange,
+                    valueRange = 0.2f..1.0f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFF107C10),
+                        activeTrackColor = Color(0xFF107C10),
+                        inactiveTrackColor = Color(0xFF374151)
+                    ),
+                    modifier = Modifier.testTag("opacity_slider")
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Haptic Feedback Switch
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Vibration,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Button Haptics & Vibration",
+                            color = Color.White,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Switch(
+                        checked = hapticsEnabled,
+                        onCheckedChange = onHapticsToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF107C10)
                         ),
-                        modifier = Modifier.testTag("opacity_slider")
+                        modifier = Modifier.testTag("haptics_switch")
                     )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Haptic Feedback Switch
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Vibration,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.8f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Button Haptics & Vibration",
-                                color = Color.White,
-                                fontSize = 14.sp
-                            )
-                        }
-                        Switch(
-                            checked = hapticsEnabled,
-                            onCheckedChange = onHapticsToggle,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = Color(0xFF107C10)
-                            ),
-                            modifier = Modifier.testTag("haptics_switch")
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Overlay Visibility Switch (Allows hiding when signing in or navigating menus)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Visibility,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.8f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Show On-Screen Controller",
-                                color = Color.White,
-                                fontSize = 14.sp
-                            )
-                        }
-                        Switch(
-                            checked = overlayVisible,
-                            onCheckedChange = onOverlayToggle,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = Color(0xFF107C10)
-                            ),
-                            modifier = Modifier.testTag("overlay_visibility_switch")
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Overlay Visibility Switch (Allows hiding when signing in or navigating menus)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Show On-Screen Controller",
+                            color = Color.White,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Switch(
+                        checked = overlayVisible,
+                        onCheckedChange = onOverlayToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF107C10)
+                        ),
+                        modifier = Modifier.testTag("overlay_visibility_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // On-Screen PC Keyboard Switch (QWERTY + FN/Gaming keys + Text Input)
                 Row(
@@ -587,49 +585,47 @@ fun SettingsDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                if (!isGfnPcMode) {
-                    // GeForce NOW Reflex Stick Curve Switch
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Tune,
-                                    contentDescription = null,
-                                    tint = Color(0xFF76B900), // NVIDIA GeForce Green
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "GeForce NOW Reflex Stick Curve",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                // GeForce NOW Reflex Stick Curve Switch
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = Color(0xFF76B900), // NVIDIA GeForce Green
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Inner deadzone (0.04) and progressive curve for surgical micro-aiming without drift or lag",
-                                color = Color(0xFF9CA3AF),
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(start = 26.dp, top = 2.dp)
+                                text = "GeForce NOW Reflex Stick Curve",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Switch(
-                            checked = gfnStickCurveEnabled,
-                            onCheckedChange = onGfnStickCurveToggle,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = Color(0xFF76B900)
-                            ),
-                            modifier = Modifier.testTag("gfn_stick_curve_switch")
+                        Text(
+                            text = "Inner deadzone (0.04) and progressive curve for surgical micro-aiming without drift or lag",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(start = 26.dp, top = 2.dp)
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Switch(
+                        checked = gfnStickCurveEnabled,
+                        onCheckedChange = onGfnStickCurveToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF76B900)
+                        ),
+                        modifier = Modifier.testTag("gfn_stick_curve_switch")
+                    )
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Force 60+ FPS & High Performance Stream Switch
                 Row(

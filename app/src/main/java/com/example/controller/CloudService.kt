@@ -37,8 +37,8 @@ enum class CloudService(
         homeUrl = "https://play.geforcenow.com",
         pingUrl = "https://play.geforcenow.com",
         requiresDesktopMode = true,
-        hideControllerByDefault = true,
-        injectVirtualGamepad = false
+        hideControllerByDefault = false,
+        injectVirtualGamepad = true
     );
 
     companion object {

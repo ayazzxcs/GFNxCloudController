@@ -103,9 +103,8 @@ class MainActivity : ComponentActivity() {
     private val _thermalStatusLabel = mutableStateOf("Cool")
     private var thermalListener: Any? = null
     private var pcDocumentStartScript: ScriptHandler? = null
-    private var customFullscreenView: View? = null
+    private val _customFullscreenView = mutableStateOf<View?>(null)
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
-    private val _isInCustomFullscreen = mutableStateOf(false)
     private var lastInjectedUrl: String? = null
     @Volatile
     private var activeService: CloudService = CloudService.XBOX_CLOUD
@@ -433,7 +432,7 @@ class MainActivity : ComponentActivity() {
                     loadingProgress = _loadingProgress.intValue,
                     fps = _currentFps.intValue,
                     canGoBack = _canGoBack.value,
-                    isInCustomFullscreen = _isInCustomFullscreen.value,
+                    customFullscreenView = _customFullscreenView.value,
                     onExitCustomFullscreen = { exitCustomFullscreenView() },
                     thermalStatusLabel = _thermalStatusLabel.value,
                     onVibrate = { duration, strong, weak -> performVibration(duration, strong, weak) },
@@ -616,12 +615,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun exitCustomFullscreenView() {
-        val fsView = customFullscreenView ?: return
+        val fsView = _customFullscreenView.value ?: return
         try {
-            (window.decorView as? ViewGroup)?.removeView(fsView)
+            (fsView.parent as? ViewGroup)?.removeView(fsView)
         } catch (e: Exception) {}
-        customFullscreenView = null
-        _isInCustomFullscreen.value = false
+        _customFullscreenView.value = null
         try {
             customFullscreenCallback?.onCustomViewHidden()
         } catch (e: Exception) {}
@@ -744,27 +742,15 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Native HTML5 Fullscreen support so Chromium WebView sets document.fullscreenEnabled = true
-                // (required for GeForce NOW streaming browser compatibility check!)
+                // Mounted inside MainScreen BELOW the virtual controller & keyboard overlays so controls stay on top!
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                     if (view == null) {
                         callback?.onCustomViewHidden()
                         return
                     }
                     exitCustomFullscreenView()
-                    customFullscreenView = view
                     customFullscreenCallback = callback
-                    _isInCustomFullscreen.value = true
-                    try {
-                        (window.decorView as? ViewGroup)?.addView(
-                            view,
-                            ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        )
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
+                    _customFullscreenView.value = view
                     hideSystemBars()
                 }
 
@@ -820,9 +806,8 @@ class MainActivity : ComponentActivity() {
                             if (script.isNotEmpty()) {
                                 view.evaluateJavascript("if (!window.__PC_SPOOF_ACTIVE__) { $script }", null)
                             }
-                        } else {
-                            injectController(view, url, force = true)
                         }
+                        injectController(view, url, force = true)
                     }
                 }
 
@@ -883,9 +868,7 @@ class MainActivity : ComponentActivity() {
         val shouldInject = when (activeService) {
             CloudService.XBOX_CLOUD -> currentUrl.contains("xbox.com")
             CloudService.WARPLAY_CLOUD -> currentUrl.startsWith("http://") || currentUrl.startsWith("https://")
-            // Keep GeForce NOW PC Mode 100% clean (no synthetic gamepad or RTCPeerConnection hook);
-            // desktop_pc_spoof.js runs cleanly at document_start and keyboard uses MainActivity fallback.
-            CloudService.GEFORCE_NOW_PC -> false
+            CloudService.GEFORCE_NOW_PC -> currentUrl.contains("geforcenow.com")
         }
         if (injectorScript.isNotEmpty() && shouldInject) {
             lastInjectedUrl = currentUrl
@@ -988,7 +971,7 @@ fun MainScreen(
     loadingProgress: Int = 0,
     fps: Int = 60,
     canGoBack: Boolean = false,
-    isInCustomFullscreen: Boolean = false,
+    customFullscreenView: View? = null,
     onExitCustomFullscreen: () -> Unit = {},
     thermalStatusLabel: String = "Cool",
     onVibrate: (Long, Double, Double) -> Unit,
@@ -1042,9 +1025,9 @@ fun MainScreen(
         }
     }
 
-    BackHandler(enabled = isInCustomFullscreen || showSettingsDialog || isKeyboardVisible || canGoBack) {
+    BackHandler(enabled = (customFullscreenView != null) || showSettingsDialog || isKeyboardVisible || canGoBack) {
         when {
-            isInCustomFullscreen -> onExitCustomFullscreen()
+            customFullscreenView != null -> onExitCustomFullscreen()
             showSettingsDialog -> showSettingsDialog = false
             isKeyboardVisible -> isKeyboardVisible = false
             webView.canGoBack() -> webView.goBack()
@@ -1102,6 +1085,35 @@ fun MainScreen(
                 .testTag("xcloud_webview")
         )
 
+        // Layer 1.5: Native HTML5 Fullscreen Video Container (above WebView, BELOW Controller & Keyboard)
+        if (customFullscreenView != null) {
+            AndroidView(
+                factory = { ctx ->
+                    android.widget.FrameLayout(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { container ->
+                    container.removeAllViews()
+                    (customFullscreenView.parent as? ViewGroup)?.removeView(customFullscreenView)
+                    container.addView(
+                        customFullscreenView,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("custom_fullscreen_container")
+            )
+        }
+
         // Loading overlay while web content initializes
         if (loadingProgress in 1..95) {
             val isWarplay = activeService == CloudService.WARPLAY_CLOUD
@@ -1152,8 +1164,8 @@ fun MainScreen(
             }
         }
 
-        // Layer 2: GeForce NOW-style On-Screen Xbox Controller Overlay (NEVER shown in GeForce NOW PC Mode)
-        if (isOverlayVisible && !activeService.hideControllerByDefault) {
+        // Layer 2: GeForce NOW-style On-Screen Xbox Controller Overlay (enabled on xCloud, Warplay, and GeForce NOW PC Mode)
+        if (isOverlayVisible) {
             GFNControllerOverlay(
                 stateManager = stateManager,
                 opacity = overlayOpacity,
@@ -1169,40 +1181,8 @@ fun MainScreen(
                 onOpenSettings = { showSettingsDialog = true },
                 modifier = Modifier.testTag("gfn_controller_overlay")
             )
-        } else if (activeService == CloudService.GEFORCE_NOW_PC) {
-            // Pure PC Mode: NO controller overlay and NO controller icon — only a tiny draggable Settings gear
-            var settingsOffsetX by remember { mutableFloatStateOf(0f) }
-            var settingsOffsetY by remember { mutableFloatStateOf(0f) }
-            Surface(
-                onClick = { showSettingsDialog = true },
-                shape = CircleShape,
-                color = Color(0xAA0B1220),
-                border = BorderStroke(1.dp, Color(0xCC76B900)),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-                    .offset { IntOffset(settingsOffsetX.roundToInt(), settingsOffsetY.roundToInt()) }
-                    .size(48.dp)
-                    .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            settingsOffsetX += dragAmount.x
-                            settingsOffsetY += dragAmount.y
-                        }
-                    }
-                    .testTag("pc_mode_settings_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "PC Mode Settings",
-                        tint = Color(0xFF76B900),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
         } else {
-            // Floating Restore & Keyboard Buttons when controller overlay is manually hidden on xCloud/Warplay
+            // Floating Restore, Keyboard & Settings Buttons when controller overlay is manually hidden
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1210,6 +1190,21 @@ fun MainScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                FloatingActionButton(
+                    onClick = { showSettingsDialog = true },
+                    containerColor = Color(0x991E293B),
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("hidden_overlay_settings_fab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Settings"
+                    )
+                }
+
                 FloatingActionButton(
                     onClick = { isKeyboardVisible = !isKeyboardVisible },
                     containerColor = if (isKeyboardVisible) Color(0xCC0EA5E9) else Color(0x991E293B),
@@ -1227,10 +1222,10 @@ fun MainScreen(
 
                 FloatingActionButton(
                     onClick = { isOverlayVisible = true },
-                    containerColor = if (activeService == CloudService.WARPLAY_CLOUD) {
-                        Color(0x990284C7)
-                    } else {
-                        Color(0x99107C10)
+                    containerColor = when (activeService) {
+                        CloudService.WARPLAY_CLOUD -> Color(0x990284C7)
+                        CloudService.GEFORCE_NOW_PC -> Color(0x9976B900)
+                        CloudService.XBOX_CLOUD -> Color(0x99107C10)
                     },
                     contentColor = Color.White,
                     shape = CircleShape,

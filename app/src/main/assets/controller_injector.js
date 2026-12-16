@@ -11,7 +11,7 @@
         isGfnHost ||
         (window.AndroidBridge && typeof window.AndroidBridge.isDesktopModeRequired === 'function' && window.AndroidBridge.isDesktopModeRequired())
     );
-    const isVirtualGamepadEnabled = !isGfnHost && (
+    const isVirtualGamepadEnabled = (
         !(window.AndroidBridge && typeof window.AndroidBridge.isVirtualGamepadEnabled === 'function')
             ? true
             : window.AndroidBridge.isVirtualGamepadEnabled()
@@ -1094,7 +1094,8 @@
         } catch (e) {}
     }
 
-    if (window.RTCPeerConnection) {
+    // Keep GeForce NOW's RTCPeerConnection 100% native so GFN browser checks & streaming negotiation stay untouched
+    if (!isGfnHost && window.RTCPeerConnection) {
         const OrigPeerConnection = window.RTCPeerConnection;
 
         window.RTCPeerConnection = function(...args) {
