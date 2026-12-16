@@ -25,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,21 +82,21 @@ fun GFNControllerOverlay(
     onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val pressedMap = remember { mutableStateMapOf<Int, Boolean>() }
+    val currentHapticsEnabled = rememberUpdatedState(hapticFeedbackEnabled)
+    val currentOnTriggerHaptic = rememberUpdatedState(onTriggerHaptic)
 
     DisposableEffect(Unit) {
         onDispose {
-            pressedMap.clear()
             stateManager.resetAll()
         }
     }
 
-    fun handleButtonChange(btnIndex: Int, isPressed: Boolean) {
-        val wasPressed = pressedMap[btnIndex] == true
-        pressedMap[btnIndex] = isPressed
-        stateManager.setButton(btnIndex, isPressed)
-        if (isPressed && !wasPressed && hapticFeedbackEnabled) {
-            onTriggerHaptic()
+    val handleButtonChange: (Int, Boolean) -> Unit = remember(stateManager) {
+        { btnIndex, isPressed ->
+            stateManager.setButton(btnIndex, isPressed)
+            if (isPressed && currentHapticsEnabled.value) {
+                currentOnTriggerHaptic.value()
+            }
         }
     }
 
@@ -129,7 +128,6 @@ fun GFNControllerOverlay(
             // View button (Left arrow pill)
             PillIconButton(
                 direction = ArrowDirection.LEFT,
-                isPressed = pressedMap[GamepadConstants.BTN_VIEW] == true,
                 onPressChange = { handleButtonChange(GamepadConstants.BTN_VIEW, it) },
                 testTag = "btn_view"
             )
@@ -138,7 +136,6 @@ fun GFNControllerOverlay(
 
             // Center GeForce NOW Menu / Guide button (Controller + dropdown triangle)
             GfnGamepadMenuButton(
-                isPressed = pressedMap[GamepadConstants.BTN_GUIDE] == true,
                 onPressChange = { handleButtonChange(GamepadConstants.BTN_GUIDE, it) },
                 onOpenSettings = onOpenSettings,
                 testTag = "btn_guide"
@@ -149,7 +146,6 @@ fun GFNControllerOverlay(
             // Menu button (Right arrow pill)
             PillIconButton(
                 direction = ArrowDirection.RIGHT,
-                isPressed = pressedMap[GamepadConstants.BTN_MENU] == true,
                 onPressChange = { handleButtonChange(GamepadConstants.BTN_MENU, it) },
                 testTag = "btn_menu"
             )
@@ -182,7 +178,6 @@ fun GFNControllerOverlay(
         // LT Button (Top-left corner)
         CircularGamepadButton(
             text = "LT",
-            isPressed = pressedMap[GamepadConstants.BTN_LT] == true,
             size = 60.dp,
             fontSize = 18.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_LT, it) },
@@ -195,7 +190,6 @@ fun GFNControllerOverlay(
         // LB Button (Adjacent to LT)
         CircularGamepadButton(
             text = "LB",
-            isPressed = pressedMap[GamepadConstants.BTN_LB] == true,
             size = 60.dp,
             fontSize = 18.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_LB, it) },
@@ -213,7 +207,6 @@ fun GFNControllerOverlay(
         // Up: ∧
         ChevronGamepadButton(
             direction = ChevronDirection.UP,
-            isPressed = pressedMap[GamepadConstants.BTN_DPAD_UP] == true,
             size = 54.dp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_DPAD_UP, it) },
             modifier = Modifier
@@ -225,7 +218,6 @@ fun GFNControllerOverlay(
         // Down: ∨
         ChevronGamepadButton(
             direction = ChevronDirection.DOWN,
-            isPressed = pressedMap[GamepadConstants.BTN_DPAD_DOWN] == true,
             size = 54.dp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_DPAD_DOWN, it) },
             modifier = Modifier
@@ -237,7 +229,6 @@ fun GFNControllerOverlay(
         // Left: < (At start = 24.dp, directly below LT)
         ChevronGamepadButton(
             direction = ChevronDirection.LEFT,
-            isPressed = pressedMap[GamepadConstants.BTN_DPAD_LEFT] == true,
             size = 54.dp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_DPAD_LEFT, it) },
             modifier = Modifier
@@ -249,7 +240,6 @@ fun GFNControllerOverlay(
         // Right: >
         ChevronGamepadButton(
             direction = ChevronDirection.RIGHT,
-            isPressed = pressedMap[GamepadConstants.BTN_DPAD_RIGHT] == true,
             size = 54.dp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_DPAD_RIGHT, it) },
             modifier = Modifier
@@ -261,7 +251,6 @@ fun GFNControllerOverlay(
         // L3 Button (Bottom-left corner, directly below Left D-pad and LT)
         CircularGamepadButton(
             text = "L3",
-            isPressed = pressedMap[GamepadConstants.BTN_L3] == true,
             size = 56.dp,
             fontSize = 17.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_L3, it) },
@@ -290,7 +279,6 @@ fun GFNControllerOverlay(
         // RT Button (Top-right corner)
         CircularGamepadButton(
             text = "RT",
-            isPressed = pressedMap[GamepadConstants.BTN_RT] == true,
             size = 60.dp,
             fontSize = 18.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_RT, it) },
@@ -303,7 +291,6 @@ fun GFNControllerOverlay(
         // RB Button (Adjacent to RT)
         CircularGamepadButton(
             text = "RB",
-            isPressed = pressedMap[GamepadConstants.BTN_RB] == true,
             size = 60.dp,
             fontSize = 18.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_RB, it) },
@@ -321,7 +308,6 @@ fun GFNControllerOverlay(
         // Y (Top)
         CircularGamepadButton(
             text = "Y",
-            isPressed = pressedMap[GamepadConstants.BTN_Y] == true,
             size = 54.dp,
             fontSize = 20.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_Y, it) },
@@ -334,7 +320,6 @@ fun GFNControllerOverlay(
         // A (Bottom)
         CircularGamepadButton(
             text = "A",
-            isPressed = pressedMap[GamepadConstants.BTN_A] == true,
             size = 54.dp,
             fontSize = 20.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_A, it) },
@@ -347,7 +332,6 @@ fun GFNControllerOverlay(
         // X (Left)
         CircularGamepadButton(
             text = "X",
-            isPressed = pressedMap[GamepadConstants.BTN_X] == true,
             size = 54.dp,
             fontSize = 20.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_X, it) },
@@ -360,7 +344,6 @@ fun GFNControllerOverlay(
         // B (Right, at end = 24.dp directly below RT)
         CircularGamepadButton(
             text = "B",
-            isPressed = pressedMap[GamepadConstants.BTN_B] == true,
             size = 54.dp,
             fontSize = 20.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_B, it) },
@@ -373,7 +356,6 @@ fun GFNControllerOverlay(
         // R3 Button (Bottom-right corner, directly below B and RT)
         CircularGamepadButton(
             text = "R3",
-            isPressed = pressedMap[GamepadConstants.BTN_R3] == true,
             size = 56.dp,
             fontSize = 17.sp,
             onPressChange = { handleButtonChange(GamepadConstants.BTN_R3, it) },
@@ -403,13 +385,13 @@ fun GFNControllerOverlay(
 @Composable
 fun CircularGamepadButton(
     text: String,
-    isPressed: Boolean,
     size: Dp = 56.dp,
     fontSize: androidx.compose.ui.unit.TextUnit = 18.sp,
     onPressChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currentOnPressChange by rememberUpdatedState(onPressChange)
+    var isPressed by remember { mutableStateOf(false) }
     val borderColor = if (isPressed) Color.White else Color(0x75FFFFFF)
     val bgColor = if (isPressed) Color(0x66FFFFFF) else Color(0x30000000)
 
@@ -424,6 +406,7 @@ fun CircularGamepadButton(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
+                    isPressed = true
                     currentOnPressChange(true)
                     val pointerId = down.id
 
@@ -437,6 +420,7 @@ fun CircularGamepadButton(
                             change.consume()
                         }
                     } finally {
+                        isPressed = false
                         currentOnPressChange(false)
                     }
                 }
@@ -459,12 +443,12 @@ enum class ChevronDirection { UP, DOWN, LEFT, RIGHT }
 @Composable
 fun ChevronGamepadButton(
     direction: ChevronDirection,
-    isPressed: Boolean,
     size: Dp = 54.dp,
     onPressChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currentOnPressChange by rememberUpdatedState(onPressChange)
+    var isPressed by remember { mutableStateOf(false) }
     val borderColor = if (isPressed) Color.White else Color(0x75FFFFFF)
     val bgColor = if (isPressed) Color(0x66FFFFFF) else Color(0x30000000)
     val strokeColor = if (isPressed) Color.White else Color(0xF5FFFFFF)
@@ -480,6 +464,7 @@ fun ChevronGamepadButton(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
+                    isPressed = true
                     currentOnPressChange(true)
                     val pointerId = down.id
 
@@ -493,6 +478,7 @@ fun ChevronGamepadButton(
                             change.consume()
                         }
                     } finally {
+                        isPressed = false
                         currentOnPressChange(false)
                     }
                 }
@@ -548,11 +534,11 @@ enum class ArrowDirection { LEFT, RIGHT }
 @Composable
 fun PillIconButton(
     direction: ArrowDirection,
-    isPressed: Boolean,
     onPressChange: (Boolean) -> Unit,
     testTag: String
 ) {
     val currentOnPressChange by rememberUpdatedState(onPressChange)
+    var isPressed by remember { mutableStateOf(false) }
     val borderColor = if (isPressed) Color.White else Color(0x75FFFFFF)
     val bgColor = if (isPressed) Color(0x66FFFFFF) else Color(0x30000000)
     val arrowColor = if (isPressed) Color.White else Color(0xF5FFFFFF)
@@ -569,6 +555,7 @@ fun PillIconButton(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
+                    isPressed = true
                     currentOnPressChange(true)
                     val pointerId = down.id
 
@@ -582,6 +569,7 @@ fun PillIconButton(
                             change.consume()
                         }
                     } finally {
+                        isPressed = false
                         currentOnPressChange(false)
                     }
                 }
@@ -616,13 +604,13 @@ fun PillIconButton(
  */
 @Composable
 fun GfnGamepadMenuButton(
-    isPressed: Boolean,
     onPressChange: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     testTag: String
 ) {
     val currentOnPressChange by rememberUpdatedState(onPressChange)
     val currentOnOpenSettings by rememberUpdatedState(onOpenSettings)
+    var isPressed by remember { mutableStateOf(false) }
     val borderColor = if (isPressed) Color.White else Color(0x75FFFFFF)
     val bgColor = if (isPressed) Color(0x66FFFFFF) else Color(0x30000000)
 
@@ -638,6 +626,7 @@ fun GfnGamepadMenuButton(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
+                    isPressed = true
                     currentOnPressChange(true)
                     val pointerId = down.id
                     var releasedCleanly = false
@@ -653,6 +642,7 @@ fun GfnGamepadMenuButton(
                             change.consume()
                         }
                     } finally {
+                        isPressed = false
                         currentOnPressChange(false)
                         if (releasedCleanly) {
                             currentOnOpenSettings()
@@ -839,7 +829,7 @@ fun AnalogThumbStick(
                     isDragging = true
 
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    val maxTravelRadius = size.width / 2f * 0.65f
+                    val maxTravelRadius = size.width / 2f * 0.56f
                     val pointerId = down.id
 
                     fun updatePosition(pos: Offset) {
@@ -856,27 +846,15 @@ fun AnalogThumbStick(
                         releaseStartOffset = clampedOffset
 
                         val rawNorm = (clampedDistance / maxTravelRadius).coerceIn(0f, 1f)
-                        val rawX: Float
-                        val rawY: Float
-                        val deadZone = 0.05f
-                        if (gfnCurveEnabled) {
-                            val calibratedNorm = if (rawNorm > deadZone) {
-                                val scaled = (rawNorm - deadZone) / (1f - deadZone)
-                                scaled.pow(1.12f).coerceIn(0f, 1f)
-                            } else 0f
+                        val deadZone = 0.04f
+                        val calibratedNorm = if (rawNorm > deadZone) {
+                            val scaled = ((rawNorm - deadZone) / (1f - deadZone)).coerceIn(0f, 1f)
+                            val curved = if (gfnCurveEnabled) scaled.pow(0.92f) else scaled
+                            (0.13f + 0.87f * curved).coerceIn(0f, 1f)
+                        } else 0f
 
-                            rawX = if (rawNorm > 0f) (cos(angle) * calibratedNorm).coerceIn(-1f, 1f) else 0f
-                            rawY = if (rawNorm > 0f) (sin(angle) * calibratedNorm).coerceIn(-1f, 1f) else 0f
-                        } else {
-                            if (rawNorm > deadZone) {
-                                val scaled = (rawNorm - deadZone) / (1f - deadZone)
-                                rawX = (cos(angle) * scaled).coerceIn(-1f, 1f)
-                                rawY = (sin(angle) * scaled).coerceIn(-1f, 1f)
-                            } else {
-                                rawX = 0f
-                                rawY = 0f
-                            }
-                        }
+                        val rawX = if (calibratedNorm > 0f) (cos(angle) * calibratedNorm).coerceIn(-1f, 1f) else 0f
+                        val rawY = if (calibratedNorm > 0f) (sin(angle) * calibratedNorm).coerceIn(-1f, 1f) else 0f
                         val normX = if (kotlin.math.abs(rawX) < 0.02f) 0f else ((rawX * 250f).roundToInt() / 250f).coerceIn(-1f, 1f)
                         val normY = if (kotlin.math.abs(rawY) < 0.02f) 0f else ((rawY * 250f).roundToInt() / 250f).coerceIn(-1f, 1f)
                         currentOnStickMove(normX, normY)

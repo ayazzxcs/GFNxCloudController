@@ -12,6 +12,8 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -89,6 +91,7 @@ import com.example.controller.ui.VirtualKeyboardOverlay
 import com.example.controller.ui.XboxLogoIcon
 import com.example.ui.theme.MyApplicationTheme
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -110,6 +113,17 @@ class MainActivity : ComponentActivity() {
     private var isInjectorConfirmedForPage: Boolean = false
     @Volatile
     private var activeService: CloudService = CloudService.XBOX_CLOUD
+    @Volatile
+    private var isHapticsEnabledCache: Boolean = true
+    private var unbufferedDispatchConfigured: Boolean = false
+    private val hapticExecutor = Executors.newSingleThreadExecutor()
+
+    fun setHapticsEnabledCached(enabled: Boolean) {
+        isHapticsEnabledCache = enabled
+        if (!enabled) {
+            cancelVibration()
+        }
+    }
 
     companion object {
         const val PREFS_NAME = "gfn_settings"
@@ -411,6 +425,7 @@ class MainActivity : ComponentActivity() {
         }
 
         activeService = CloudService.fromId(settingsPrefs.getString(PREF_ACTIVE_SERVICE, CloudService.XBOX_CLOUD.id))
+        isHapticsEnabledCache = settingsPrefs.getBoolean("haptics_enabled", true)
         val initialHighRefresh = settingsPrefs.getBoolean("force_60fps", false)
         setDisplayRefreshRate(initialHighRefresh)
         registerThermalMonitor()
@@ -643,7 +658,27 @@ class MainActivity : ComponentActivity() {
         exitCustomFullscreenView()
         webViewInstance?.destroy()
         webViewInstance = null
+        try {
+            hapticExecutor.shutdownNow()
+        } catch (_: Exception) {}
         super.onDestroy()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (!unbufferedDispatchConfigured) {
+                        window.decorView.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER)
+                        unbufferedDispatchConfigured = true
+                    }
+                } else {
+                    window.decorView.requestUnbufferedDispatch(ev)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun exitCustomFullscreenView() {
@@ -743,7 +778,7 @@ class MainActivity : ComponentActivity() {
                     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("show_fps_counter", false)
                 },
                 isVibrationEnabledProvider = {
-                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("haptics_enabled", true)
+                    isHapticsEnabledCache
                 },
                 onCancelVibrationRequested = {
                     cancelVibration()
@@ -948,47 +983,48 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun performHapticClick() {
-        try {
-            val isHapticsEnabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("haptics_enabled", true)
-            if (!isHapticsEnabled) return
-
-            val vibrator = getVibrator()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(20)
+        if (!isHapticsEnabledCache) return
+        hapticExecutor.execute {
+            try {
+                val vibrator = getVibrator() ?: return@execute
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(20)
+                }
+            } catch (_: Exception) {
+                // Ignore if device lacks vibrator
             }
-        } catch (e: Exception) {
-            // Ignore if device lacks vibrator
         }
     }
 
     private fun performVibration(durationMs: Long, strongMagnitude: Double, weakMagnitude: Double) {
-        try {
-            val isHapticsEnabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean("haptics_enabled", true)
-            if (!isHapticsEnabled) return
-
-            val vibrator = getVibrator() ?: return
-            val dur = durationMs.coerceIn(10, 1000)
-            val amp = ((strongMagnitude + weakMagnitude) / 2.0 * 255.0).toInt().coerceIn(1, 255)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(dur, amp))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(dur)
+        if (!isHapticsEnabledCache) return
+        val dur = durationMs.coerceIn(10, 1000)
+        val amp = ((strongMagnitude + weakMagnitude) / 2.0 * 255.0).toInt().coerceIn(1, 255)
+        hapticExecutor.execute {
+            try {
+                val vibrator = getVibrator() ?: return@execute
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createOneShot(dur, amp))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(dur)
+                }
+            } catch (_: Exception) {
+                // Ignore
             }
-        } catch (e: Exception) {
-            // Ignore
         }
     }
 
     fun cancelVibration() {
-        try {
-            getVibrator()?.cancel()
-        } catch (e: Exception) {
-            // Ignore
+        hapticExecutor.execute {
+            try {
+                getVibrator()?.cancel()
+            } catch (_: Exception) {
+                // Ignore
+            }
         }
     }
 
@@ -1102,12 +1138,10 @@ fun MainScreen(
         webView.evaluateJavascript("window.setForce60Fps && window.setForce60Fps($force60FpsEnabled);", null)
     }
 
-    // Sync Vibration toggle to WebView and cancel vibration immediately when turned off
+    // Sync Vibration toggle to cached activity flag, WebView, and cancel vibration immediately when turned off
     LaunchedEffect(hapticsEnabled) {
+        (context as? MainActivity)?.setHapticsEnabledCached(hapticsEnabled)
         webView.evaluateJavascript("window.setVibrationEnabled && window.setVibrationEnabled($hapticsEnabled);", null)
-        if (!hapticsEnabled) {
-            (context as? MainActivity)?.cancelVibration()
-        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -1335,9 +1369,7 @@ fun MainScreen(
                 onHapticsToggle = {
                     hapticsEnabled = it
                     prefs.edit().putBoolean("haptics_enabled", it).apply()
-                    if (!it) {
-                        (context as? MainActivity)?.cancelVibration()
-                    }
+                    (context as? MainActivity)?.setHapticsEnabledCached(it)
                 },
                 overlayVisible = isOverlayVisible,
                 onOverlayToggle = { isOverlayVisible = it },

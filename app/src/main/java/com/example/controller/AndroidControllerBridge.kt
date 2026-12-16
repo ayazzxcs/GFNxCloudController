@@ -28,6 +28,21 @@ class AndroidControllerBridge(
     }
 
     @JavascriptInterface
+    fun getPackedButtons(): Int {
+        return stateManager.getPackedButtons()
+    }
+
+    @JavascriptInterface
+    fun getPackedLeftStick(): Int {
+        return stateManager.getPackedLeftStick()
+    }
+
+    @JavascriptInterface
+    fun getPackedRightStick(): Int {
+        return stateManager.getPackedRightStick()
+    }
+
+    @JavascriptInterface
     fun getGamepadState(): String {
         return stateManager.getSnapshot().toJson()
     }

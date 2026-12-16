@@ -206,7 +206,10 @@
             const rawVal = Number(rawButtons[i]) || 0.0;
             let numVal = 0.0;
 
-            if (i >= 12 && i <= 15) {
+            if (isDesktopMode) {
+                // Direct 1:1 instant pass-through for GeForce NOW & Warplay (0ms D-Pad hold or release delay)
+                numVal = rawVal;
+            } else if (i >= 12 && i <= 15) {
                 // D-Pad (Up, Down, Left, Right):
                 // Single step per tap (< 450ms), discrete step pulses on long hold (>= 450ms)
                 const state = dpadState[i];
@@ -635,26 +638,84 @@
         }
     }
 
-    // Read latest state synchronously from AndroidBridge using zero-allocation primitive version check first.
-    // Polls at 250Hz (4ms) when active with zero JSON/String marshaling whenever stateVersion is unchanged.
-    let lastBridgePollTime = 0;
+    function updateRawStateFromPacked(btnMask, lsX, lsY, rsX, rsY) {
+        if (isDesktopMode) {
+            for (let i = 0; i < 17; i++) {
+                rawButtons[i] = (btnMask & (1 << i)) !== 0 ? 1.0 : 0.0;
+            }
+            rawAxes[0] = lsX;
+            rawAxes[1] = lsY;
+            rawAxes[2] = rsX;
+            rawAxes[3] = rsY;
+            return;
+        }
+        const now = performance.now();
+        for (let i = 0; i < 17; i++) {
+            const numVal = (btnMask & (1 << i)) !== 0 ? 1.0 : 0.0;
+            const prevVal = rawButtons[i];
+            if (numVal > 0.1 && prevVal <= 0.1) {
+                if (i >= 12 && i <= 15) {
+                    dpadState[i] = 1;
+                    dpadTouchStartTime[i] = now;
+                    dpadPhaseStartTime[i] = now;
+                    dpadPolledCount[i] = 0;
+                } else {
+                    buttonPendingPress[i] = 1;
+                    buttonPressStartTime[i] = now;
+                    buttonPolledCount[i] = 0;
+                }
+            }
+            rawButtons[i] = numVal;
+        }
+        const mag = Math.hypot(lsX, lsY);
+        if (mag > 0.35 && prevRawLeftStickMag <= 0.35) {
+            leftStickPulseActive = 1;
+            leftStickStartTime = now;
+            leftStickPolledCount = 0;
+            leftStickLatchedX = Math.abs(lsX) >= Math.abs(lsY) ? (lsX > 0 ? 1.0 : -1.0) : 0.0;
+            leftStickLatchedY = Math.abs(lsY) > Math.abs(lsX) ? (lsY > 0 ? 1.0 : -1.0) : 0.0;
+        }
+        prevRawLeftStickMag = mag;
+        rawAxes[0] = lsX;
+        rawAxes[1] = lsY;
+        rawAxes[2] = rsX;
+        rawAxes[3] = rsY;
+    }
+
+    // Read latest state synchronously from AndroidBridge using zero-allocation packed int primitives
+    // with zero throttle delay whenever stateVersion changes.
     let lastRawStateJson = ZERO_STATE_JSON;
     let lastBridgeVersion = -1;
 
     function pollFromAndroid(force) {
-        const now = performance.now();
-        if (!force && (now - lastBridgePollTime) < 4) {
-            return;
-        }
-        lastBridgePollTime = now;
         const bridge = window.AndroidBridge;
-        if (!bridge || typeof bridge.getGamepadState !== 'function') return;
+        if (!bridge) return;
         try {
-            if (!force && typeof bridge.getStateVersion === 'function') {
+            if (typeof bridge.getStateVersion === 'function') {
                 const ver = bridge.getStateVersion();
-                if (ver === lastBridgeVersion) return;
+                if (!force && ver === lastBridgeVersion) return;
                 lastBridgeVersion = ver;
             }
+            if (
+                typeof bridge.getPackedButtons === 'function' &&
+                typeof bridge.getPackedLeftStick === 'function' &&
+                typeof bridge.getPackedRightStick === 'function'
+            ) {
+                const btnMask = bridge.getPackedButtons() | 0;
+                const lsPacked = bridge.getPackedLeftStick() | 0;
+                const rsPacked = bridge.getPackedRightStick() | 0;
+                if (btnMask === 0 && lsPacked === 0 && rsPacked === 0) {
+                    resetVirtualGamepadToZero();
+                    return;
+                }
+                const lsX = (lsPacked >> 16) / 10000.0;
+                const lsY = ((lsPacked << 16) >> 16) / 10000.0;
+                const rsX = (rsPacked >> 16) / 10000.0;
+                const rsY = ((rsPacked << 16) >> 16) / 10000.0;
+                updateRawStateFromPacked(btnMask, lsX, lsY, rsX, rsY);
+                return;
+            }
+            if (typeof bridge.getGamepadState !== 'function') return;
             const raw = bridge.getGamepadState();
             if (!raw || raw === ZERO_STATE_JSON) {
                 if (lastRawStateJson !== ZERO_STATE_JSON) {

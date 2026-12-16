@@ -2,6 +2,7 @@ package com.example.controller
 
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 object GamepadConstants {
     const val BTN_A = 0
@@ -107,6 +108,16 @@ data class GamepadSnapshot(
 class ControllerStateManager {
     private val stateRef = AtomicReference(GamepadSnapshot())
     private val versionCounter = AtomicInteger(0)
+
+    @Volatile
+    private var packedButtonsMask: Int = 0
+
+    @Volatile
+    private var packedLeftStick: Int = 0
+
+    @Volatile
+    private var packedRightStick: Int = 0
+
     var onStateChanged: ((GamepadSnapshot) -> Unit)? = null
     var onButtonPressEdge: ((Int) -> Unit)? = null
 
@@ -114,12 +125,31 @@ class ControllerStateManager {
 
     fun getStateVersion(): Int = versionCounter.get()
 
+    fun getPackedButtons(): Int = packedButtonsMask
+
+    fun getPackedLeftStick(): Int = packedLeftStick
+
+    fun getPackedRightStick(): Int = packedRightStick
+
+    private fun packAxes(x: Float, y: Float): Int {
+        val xFixed = (x * 10000f).roundToInt().coerceIn(-10000, 10000)
+        val yFixed = (y * 10000f).roundToInt().coerceIn(-10000, 10000)
+        return (xFixed shl 16) or (yFixed and 0xFFFF)
+    }
+
     fun setButton(buttonIndex: Int, value: Float) {
         if (buttonIndex !in 0 until 17) return
         val current = stateRef.get()
         val coerced = value.coerceIn(0f, 1f)
         val prev = current.buttons[buttonIndex]
         if (prev == coerced) return
+
+        val bit = 1 shl buttonIndex
+        packedButtonsMask = if (coerced > 0.1f) {
+            packedButtonsMask or bit
+        } else {
+            packedButtonsMask and bit.inv()
+        }
 
         val newButtons = current.buttons.clone()
         newButtons[buttonIndex] = coerced
@@ -146,6 +176,13 @@ class ControllerStateManager {
 
         if (current.axes[axisX] == clampedX && current.axes[axisY] == clampedY) return
 
+        val packed = packAxes(clampedX, clampedY)
+        if (isLeft) {
+            packedLeftStick = packed
+        } else {
+            packedRightStick = packed
+        }
+
         val newAxes = current.axes.clone()
         newAxes[axisX] = clampedX
         newAxes[axisY] = clampedY
@@ -160,6 +197,9 @@ class ControllerStateManager {
     }
 
     fun resetAll() {
+        packedButtonsMask = 0
+        packedLeftStick = 0
+        packedRightStick = 0
         val zeroSnapshot = GamepadSnapshot()
         val prev = stateRef.getAndSet(zeroSnapshot)
         if (prev != zeroSnapshot) {
